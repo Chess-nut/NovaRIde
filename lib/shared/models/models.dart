@@ -462,6 +462,12 @@ extension HelmetEventKindLabel on HelmetEventKind {
     HelmetEventKind.emergencyUpload => 'Helmet emergency upload',
   };
 
+  /// The helmet says it crashed: its crash state, or the emergency upload
+  /// that carries the crash once the state machine has moved on to the
+  /// rider check. A rider check alone is a suspicion and is not.
+  bool get isCrash =>
+      this == HelmetEventKind.crash || this == HelmetEventKind.emergencyUpload;
+
   /// The alert type it would become if opened.
   AlertType get alertType => switch (this) {
     HelmetEventKind.crash => AlertType.crash,

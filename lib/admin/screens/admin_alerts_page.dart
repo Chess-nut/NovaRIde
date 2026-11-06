@@ -590,6 +590,27 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
       event: event,
       onOpen: reason == null ? () => _openHelmetEvent(fleet, event) : null,
       disabledReason: reason,
+      // Anyone who may act on alerts may dismiss, paired rider or not.
+      onDismiss: role.canActOnAlerts
+          ? () => _dismissHelmetEvent(fleet, event)
+          : null,
+    );
+  }
+
+  /// Asks for the one-line reason, then hides the event on this console.
+  Future<void> _dismissHelmetEvent(
+    FleetController fleet,
+    HelmetEvent event,
+  ) async {
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (_) => _DismissEventDialog(event: event),
+    );
+    if (reason == null || !mounted) return;
+    fleet.dismissHelmetEvent(
+      event,
+      reason: reason,
+      actor: AdminSessionScope.of(context).name,
     );
   }
 
@@ -1484,6 +1505,94 @@ class _EmptyState extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The required one-line reason for dismissing a helmet event. Says plainly
+/// that the dismissal stays on this browser, so nobody mistakes it for a
+/// recorded decision.
+class _DismissEventDialog extends StatefulWidget {
+  final HelmetEvent event;
+
+  const _DismissEventDialog({required this.event});
+
+  @override
+  State<_DismissEventDialog> createState() => _DismissEventDialogState();
+}
+
+class _DismissEventDialogState extends State<_DismissEventDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  bool get _valid => _controller.text.trim().isNotEmpty;
+
+  void _submit() {
+    if (_valid) Navigator.of(context).pop(_controller.text.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final event = widget.event;
+    return AlertDialog(
+      backgroundColor: NovaColors.card,
+      title: Text(
+        'Dismiss ${event.kind.label.toLowerCase()}?',
+        style: const TextStyle(color: NovaColors.primaryText, fontSize: 16),
+      ),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${event.riderName ?? event.riderId ?? 'No rider paired'} · '
+              '${event.deviceId} · ${formatManila(event.at)}',
+              style: const TextStyle(
+                color: NovaColors.secondaryText,
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'It is hidden on this browser only and recorded nowhere else. '
+              'Other consoles still see it. If this is a real incident, open '
+              'it as an alert instead.',
+              style: TextStyle(color: NovaColors.amber, fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              maxLines: 1,
+              maxLength: 120,
+              style: const TextStyle(color: NovaColors.primaryText),
+              decoration: const InputDecoration(
+                labelText: 'Reason (required)',
+                hintText: 'e.g. Bench helmet knocked over during testing',
+              ),
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _submit(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _valid ? _submit : null,
+          child: const Text('Dismiss'),
+        ),
+      ],
     );
   }
 }

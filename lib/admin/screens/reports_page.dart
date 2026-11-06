@@ -568,7 +568,7 @@ class _ReportsPageState extends State<ReportsPage> {
             flex: 3,
             child: Align(
               alignment: Alignment.centerLeft,
-              child: StatusPill.alert(alert.status),
+              child: AlertStatusPill(alert),
             ),
           ),
           Expanded(

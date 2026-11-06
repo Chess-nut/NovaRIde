@@ -121,7 +121,7 @@ class AlertFeedTile extends StatelessWidget {
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              StatusPill.alert(alert.status),
+              AlertStatusPill(alert),
               const SizedBox(height: 5),
               Text(
                 relativeTime(alert.timestamp),

@@ -647,6 +647,13 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
 
   List<AlertEvent> _applyFilters(FleetController fleet) {
     final matches = fleet.alerts.where((alert) {
+      // A crash its rider cancelled is over: off the board unless the
+      // operator asks for it with the "Cancelled by rider" chip. Reports
+      // still lists it.
+      if (alert.status == AlertStatus.cancelled &&
+          !_statusFilter.contains(AlertStatus.cancelled)) {
+        return false;
+      }
       if (_statusFilter.isNotEmpty && !_statusFilter.contains(alert.status)) {
         return false;
       }
@@ -850,7 +857,10 @@ class _AlertDetailPanel extends StatelessWidget {
             ),
             _row(
               'Battery',
-              telemetry.batteryLabel,
+              // The RTDB firmware sends no battery level.
+              telemetry.batteryPct == null
+                  ? 'Not reported'
+                  : telemetry.batteryLabel,
               valueColor: telemetry.batteryPct == null
                   ? NovaColors.secondaryText
                   : null,
@@ -960,7 +970,7 @@ class _AlertDetailPanel extends StatelessWidget {
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  StatusPill.alert(alert.status),
+                  AlertStatusPill(alert),
                   AlertSourceTag(alert.source),
                 ],
               ),

@@ -69,7 +69,9 @@ extension AlertPriorityLabel on AlertPriority {
 /// is an overlay on the store's list, never a mutation of it, so the
 /// stream stays the source of truth and a rejected write leaves no trace.
 class FleetController extends ChangeNotifier {
-  FleetController(this._repository) {
+  /// [clock] is "now" for the effective status; tests pass a fake one.
+  FleetController(this._repository, {DateTime Function()? clock})
+    : _clock = clock ?? DateTime.now {
     _ridersSub = _repository.watchRiders().listen(
       _onRiders,
       onError: (Object e) => debugPrint('FleetController riders: $e'),
@@ -108,6 +110,53 @@ class FleetController extends ChangeNotifier {
         onError: (Object e) => debugPrint('FleetController events: $e'),
       );
     }
+  }
+
+  final DateTime Function() _clock;
+
+  /// How often the effective status is re-judged with no new data.
+  ///
+  /// A helmet that stops writing sends nothing to say so, and the 15-minute
+  /// helmet-crash window ends on the clock, not on an event. The Firestore
+  /// repository republishes its RTDB view every 30 s, but only once RTDB
+  /// has answered; this keeps the guarantee here, for every source: a
+  /// helmet silent past [helmetOfflineAfter] shows Offline within one more
+  /// beat (≈2.5 min in all).
+  static const statusRecheck = Duration(seconds: 30);
+
+  /// Runs only while something listens: a screen showing statuses is what
+  /// needs re-judging, and with nobody listening a beat would notify no one.
+  Timer? _statusRecheckTimer;
+
+  @override
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    _statusRecheckTimer ??= Timer.periodic(statusRecheck, (_) => _recheck());
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      _statusRecheckTimer?.cancel();
+      _statusRecheckTimer = null;
+    }
+  }
+
+  /// Each rider's status at the last recheck, so a beat that changes
+  /// nothing rebuilds nothing.
+  Map<String, RiderStatus> _lastStatuses = const {};
+
+  void _recheck() {
+    final now = _clock();
+    final statuses = {
+      for (final r in _riders) r.id: effectiveStatusOf(r, now: now),
+    };
+    final changed =
+        statuses.length != _lastStatuses.length ||
+        statuses.entries.any((e) => _lastStatuses[e.key] != e.value);
+    _lastStatuses = statuses;
+    if (changed) notifyListeners();
   }
 
   /// Breadcrumb depth per rider: the ten `trackingLogs` and ten `gpsLogs`
@@ -297,7 +346,7 @@ class FleetController extends ChangeNotifier {
   /// * anything else is **idle**.
   RiderStatus effectiveStatusOf(Rider rider, {DateTime? now}) {
     if (!rider.isActive) return RiderStatus.offline;
-    final at = now ?? DateTime.now();
+    final at = now ?? _clock();
     final hasActiveCritical = _alerts.any(
       (a) => a.riderId == rider.id && a.type.isCritical && a.status.isActive,
     );
@@ -362,7 +411,7 @@ class FleetController extends ChangeNotifier {
   /// Emergency from it. An event stamped in the future (clock skew) counts
   /// as fresh.
   bool hasFreshHelmetCrash(Rider rider, {DateTime? now}) {
-    final at = now ?? DateTime.now();
+    final at = now ?? _clock();
     final helmet = rider.helmetId.trim().toUpperCase();
     for (final e in helmetEvents) {
       if (!e.kind.isCrash) continue;
@@ -991,6 +1040,7 @@ class FleetController extends ChangeNotifier {
   @override
   void dispose() {
     _countdownTimer?.cancel();
+    _statusRecheckTimer?.cancel();
     _ridersSub?.cancel();
     _telemetrySub?.cancel();
     _alertsSub?.cancel();

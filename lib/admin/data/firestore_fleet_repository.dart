@@ -873,7 +873,12 @@ class FirestoreFleetRepository implements FleetRepository, HelmetFeed {
     );
   }
 
-  AlertEvent? _alertFrom(String id, Map<String, dynamic> d) {
+  /// [_alertFrom] without a Firestore instance, for the parsing tests.
+  @visibleForTesting
+  static AlertEvent? alertFromDocument(String id, Map<String, dynamic> d) =>
+      _alertFrom(id, d);
+
+  static AlertEvent? _alertFrom(String id, Map<String, dynamic> d) {
     final riderId = _str(d, ['riderId', 'rider_id']) ?? '';
     final point = _point(d);
     final type = _alertType(_str(d, ['type', 'alert_type', 'severity']));
@@ -893,6 +898,12 @@ class FirestoreFleetRepository implements FleetRepository, HelmetFeed {
           _date(d, ['timestamp', 'created_at', 'createdAt']) ?? DateTime.now(),
       status:
           _enum(AlertStatus.values, _str(d, ['status'])) ?? AlertStatus.open,
+      source: AlertSource.parse(_str(d, ['source'])),
+      // Only meaningful with a position; the rider-app SOS sends both or
+      // neither.
+      locationFixAt: point == null
+          ? null
+          : _date(d, ['locationFixAt', 'location_fix_at']),
     );
   }
 

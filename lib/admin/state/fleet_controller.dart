@@ -126,7 +126,7 @@ class FleetController extends ChangeNotifier {
 
   /// A Firestore alert this close in time to a helmet event, for the same
   /// helmet or rider and of the same type, already covers it.
-  static const _sameIncidentWindow = Duration(minutes: 5);
+  static const sameIncidentWindow = Duration(minutes: 5);
 
   final FleetRepository _repository;
 
@@ -351,7 +351,7 @@ class FleetController extends ChangeNotifier {
           (e.riderId != null && a.riderId == e.riderId);
       if (sameHelmet &&
           a.type == e.kind.alertType &&
-          a.timestamp.difference(e.at).abs() <= _sameIncidentWindow) {
+          a.timestamp.difference(e.at).abs() <= sameIncidentWindow) {
         return true;
       }
     }
@@ -542,12 +542,8 @@ class FleetController extends ChangeNotifier {
               '$kOutsideCoverage';
   }
 
-  static String _ageBefore(Duration d) {
-    if (d.inSeconds < 60) return '${d.inSeconds} s before the alert';
-    if (d.inMinutes < 60) return '${d.inMinutes} min before the alert';
-    if (d.inHours < 48) return '${d.inHours} h before the alert';
-    return '${d.inDays} d before the alert';
-  }
+  static String _ageBefore(Duration d) =>
+      '${formatAgeBefore(d)} before the alert';
 
   /// Appends a live fix to the rider's session breadcrumb when it differs
   /// from the last one, dropping the oldest once the cap is reached so a

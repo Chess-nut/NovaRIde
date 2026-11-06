@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:novaride/admin/state/alert_incidents.dart';
+import 'package:novaride/admin/state/fleet_controller.dart';
+import 'package:novaride/admin/widgets/alert_source_tag.dart';
 import 'package:novaride/admin/widgets/dashboard/dash_panel.dart';
 import 'package:novaride/admin/widgets/helmet_event_tile.dart';
 import 'package:novaride/shared/models/models.dart';
@@ -37,10 +40,14 @@ class RecentAlertsFeedPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // One timeline: alerts by their timestamp, helmet events by the time
-    // the helmet wrote them.
+    // One timeline: alerts by their newest press, helmet events by the
+    // time the helmet wrote them. Repeated SOS presses are one row.
     final entries = <(DateTime, Object)>[
-      for (final a in alerts) (a.timestamp, a),
+      for (final i in groupIncidents(
+        alerts,
+        window: FleetController.sameIncidentWindow,
+      ))
+        (i.latest.timestamp, i),
       for (final e in helmetEvents) (e.at, e),
     ]..sort((a, b) => b.$1.compareTo(a.$1));
 
@@ -60,11 +67,12 @@ class RecentAlertsFeedPanel extends StatelessWidget {
               separatorBuilder: (_, _) =>
                   const Divider(height: 1, color: NovaColors.cardBorder),
               itemBuilder: (context, index) => switch (entries[index].$2) {
-                final AlertEvent alert => _FeedEntry(
+                final AlertIncident incident => _FeedEntry(
                   // Keyed by id so only a genuinely new alert plays the
                   // entry animation — the rest just shuffle down.
-                  key: ValueKey(alert.id),
-                  alert: alert,
+                  key: ValueKey(incident.id),
+                  alert: incident.display,
+                  count: incident.count,
                   animateIn: index == 0,
                 ),
                 final HelmetEvent event => HelmetEventTile(
@@ -81,9 +89,15 @@ class RecentAlertsFeedPanel extends StatelessWidget {
 
 class _FeedEntry extends StatelessWidget {
   final AlertEvent alert;
+  final int count;
   final bool animateIn;
 
-  const _FeedEntry({super.key, required this.alert, required this.animateIn});
+  const _FeedEntry({
+    super.key,
+    required this.alert,
+    required this.animateIn,
+    this.count = 1,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -97,7 +111,9 @@ class _FeedEntry extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  alert.type.label.toUpperCase(),
+                  count > 1
+                      ? '${alert.type.label.toUpperCase()} ×$count'
+                      : alert.type.label.toUpperCase(),
                   overflow: TextOverflow.ellipsis,
                   softWrap: false,
                   style: TextStyle(
@@ -131,6 +147,14 @@ class _FeedEntry extends StatelessWidget {
               color: NovaColors.secondaryText,
               fontSize: 11,
             ),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              AlertSourceTag(alert.source),
+              const SizedBox(width: 8),
+              Expanded(child: AlertPositionAge(alert, fontSize: 10.5)),
+            ],
           ),
         ],
       ),

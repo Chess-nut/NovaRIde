@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:novaride/admin/widgets/alert_source_tag.dart';
 import 'package:novaride/admin/widgets/status_pill.dart';
 import 'package:novaride/shared/models/models.dart';
 import 'package:novaride/shared/theme.dart';
@@ -14,11 +15,16 @@ class AlertFeedTile extends StatelessWidget {
   final VoidCallback? onTap;
   final bool selected;
 
+  /// How many alerts this row stands for: more than one when repeated SOS
+  /// presses are shown as one incident (see `groupIncidents`).
+  final int count;
+
   const AlertFeedTile({
     super.key,
     required this.alert,
     this.onTap,
     this.selected = false,
+    this.count = 1,
   });
 
   static IconData iconFor(AlertType type) => switch (type) {
@@ -84,7 +90,9 @@ class AlertFeedTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  alert.type.label,
+                  count > 1
+                      ? '${alert.type.label} · pressed $count times'
+                      : alert.type.label,
                   style: TextStyle(
                     color: critical ? NovaColors.red : NovaColors.primaryText,
                     fontSize: 13,
@@ -100,6 +108,12 @@ class AlertFeedTile extends StatelessWidget {
                     fontSize: 11.5,
                   ),
                 ),
+                const SizedBox(height: 5),
+                AlertSourceTag(alert.source),
+                if (alert.positionAgeLabel != null) ...[
+                  const SizedBox(height: 4),
+                  AlertPositionAge(alert, fontSize: 10.5),
+                ],
               ],
             ),
           ),

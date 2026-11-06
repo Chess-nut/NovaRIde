@@ -290,6 +290,7 @@ class MockFleetRepository implements FleetRepository, HelmetFeed {
           deviceId: event.deviceId,
           timestamp: DateTime.now(),
           status: AlertStatus.open,
+          source: AlertSource.console,
         ),
       );
       if (_alerts.length > maxAlerts) _alerts.removeLast();
@@ -408,6 +409,11 @@ class MockFleetRepository implements FleetRepository, HelmetFeed {
     final rider = _alertCandidate();
 
     if (rider != null) {
+      final now = DateTime.now();
+      // An SOS comes from the rider app, carrying the helmet's last fix and
+      // when it was taken: up to 15 min old, so both the plain and the
+      // amber "stale position" labels turn up in the simulation.
+      final fromApp = type == AlertType.sos;
       _alerts.insert(
         0,
         AlertEvent(
@@ -418,8 +424,13 @@ class MockFleetRepository implements FleetRepository, HelmetFeed {
           lat: district.lat + _signed(0.006),
           lng: district.lng + _signed(0.006),
           address: district.address,
-          timestamp: DateTime.now(),
+          timestamp: now,
           status: AlertStatus.open,
+          deviceId: rider.helmetId,
+          source: fromApp ? AlertSource.riderApp : AlertSource.helmet,
+          locationFixAt: fromApp
+              ? now.subtract(Duration(seconds: 20 + _rng.nextInt(15 * 60)))
+              : null,
         ),
       );
       if (_alerts.length > maxAlerts) _alerts.removeLast();

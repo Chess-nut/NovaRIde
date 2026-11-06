@@ -141,7 +141,19 @@ void main() {
     await tester.pumpWidget(const AdminApp());
     await _signIn(tester);
 
-    final before = tester.widgetList<Text>(find.byType(Text)).length;
+    // The feed's rows are keyed by alert (or event) id. Counting Text
+    // widgets instead was layout-dependent: the feed is a lazy list, so a
+    // new row at the top can push an old one out of the built range.
+    Set<Key> feedKeys() => {
+      for (final w in tester.widgetList(
+        find.descendant(
+          of: find.byType(RecentAlertsFeedPanel),
+          matching: find.byWidgetPredicate((w) => w.key is ValueKey<String>),
+        ),
+      ))
+        w.key!,
+    };
+    final before = feedKeys();
 
     // Alerts arrive every 10–14s, so 15s guarantees at least one.
     await tester.pump(const Duration(seconds: 15));
@@ -149,8 +161,8 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(
-      tester.widgetList<Text>(find.byType(Text)).length,
-      greaterThan(before),
+      feedKeys().difference(before),
+      isNotEmpty,
       reason: 'no alert was prepended to the feed',
     );
 

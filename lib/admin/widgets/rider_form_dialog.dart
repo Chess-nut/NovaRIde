@@ -75,7 +75,7 @@ class _RiderFormDialogState extends State<RiderFormDialog> {
     final rider = Rider(
       id: _riderId,
       fullName: _nameController.text.trim(),
-      helmetId: _helmetController.text.trim().toUpperCase(),
+      helmetId: RiderValidation.canonicalHelmetId(_helmetController.text),
       phone: phone,
       status: _status,
       isActive: existing?.isActive ?? true,
@@ -127,8 +127,7 @@ class _RiderFormDialogState extends State<RiderFormDialog> {
                 TextFormField(
                   controller: _helmetController,
                   style: _fieldStyle,
-                  textCapitalization: TextCapitalization.characters,
-                  decoration: _decoration('NR-H1-011'),
+                  decoration: _decoration('NR-H1-011 or tracker-001'),
                   validator: (value) => RiderValidation.validateHelmetId(
                     value,
                     existing: widget.existingRiders,

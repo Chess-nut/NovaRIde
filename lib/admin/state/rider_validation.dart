@@ -9,8 +9,44 @@ import 'package:novaride/shared/models/models.dart';
 class RiderValidation {
   const RiderValidation._();
 
-  /// Helmet serials are `NR-H1-` followed by exactly three digits.
-  static final RegExp helmetIdPattern = RegExp(r'^NR-H1-\d{3}$');
+  /// Every device-ID format a rider may be paired to, with the case each is
+  /// stored in. Adding a format is one line here.
+  ///
+  /// - `NR-H1-###`: the production serial, upper case. This is the one
+  ///   [nextHelmetId] suggests.
+  /// - `tracker-###`: the bench helmet's firmware ID, lower case, exactly as
+  ///   it keys itself in the Realtime Database (`deviceStatus/tracker-001`).
+  ///
+  /// Case matters for storage even though the console matches IDs
+  /// case-insensitively: the rider app reads RTDB at the literal roster
+  /// value, and `isRiderSos()` in `firestore.rules` compares an SOS
+  /// `deviceId` with the roster `helmetId` case-sensitively.
+  static final List<({RegExp pattern, bool upperCase})> helmetIdFormats = [
+    (pattern: RegExp(r'^NR-H1-\d{3}$', caseSensitive: false), upperCase: true),
+    (
+      pattern: RegExp(r'^tracker-\d{3}$', caseSensitive: false),
+      upperCase: false,
+    ),
+  ];
+
+  /// One example per accepted format, for the validator message.
+  static const String helmetIdExamples = 'NR-H1-001 or tracker-001';
+
+  /// True when [value] matches one of [helmetIdFormats], ignoring case.
+  static bool isHelmetId(String value) =>
+      helmetIdFormats.any((f) => f.pattern.hasMatch(value.trim()));
+
+  /// [value] trimmed and in its stored case (see [helmetIdFormats]), or just
+  /// trimmed when it matches no format.
+  static String canonicalHelmetId(String value) {
+    final trimmed = value.trim();
+    for (final f in helmetIdFormats) {
+      if (f.pattern.hasMatch(trimmed)) {
+        return f.upperCase ? trimmed.toUpperCase() : trimmed.toLowerCase();
+      }
+    }
+    return trimmed;
+  }
 
   /// Normalized Philippine mobile: `+63 9XX XXX XXXX`.
   static final RegExp normalizedPhonePattern = RegExp(
@@ -39,14 +75,16 @@ class RiderValidation {
     required Iterable<Rider> existing,
     String? editingRiderId,
   }) {
-    final helmetId = value?.trim().toUpperCase() ?? '';
+    final helmetId = canonicalHelmetId(value ?? '');
     if (helmetId.isEmpty) return 'Helmet ID is required';
-    if (!helmetIdPattern.hasMatch(helmetId)) {
-      return 'Helmet ID must look like NR-H1-001';
+    if (!isHelmetId(helmetId)) {
+      return 'Helmet ID must look like $helmetIdExamples';
     }
 
     final clash = existing.any(
-      (r) => r.helmetId.toUpperCase() == helmetId && r.id != editingRiderId,
+      (r) =>
+          r.helmetId.toUpperCase() == helmetId.toUpperCase() &&
+          r.id != editingRiderId,
     );
     if (clash) return 'Helmet $helmetId is already assigned';
 

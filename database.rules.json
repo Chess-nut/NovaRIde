@@ -1,0 +1,44 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "deviceStatus": {
+      ".read": "auth != null",
+      "$deviceId": {
+        ".write": "$deviceId.matches(/^[A-Za-z0-9_-]{1,40}$/) && newData.exists()",
+        ".validate": "newData.hasChildren()"
+      }
+    },
+
+    "devices": {
+      ".read": "auth != null",
+      "$deviceId": {
+        "$node": {
+          ".write": "$deviceId.matches(/^[A-Za-z0-9_-]{1,40}$/) && ($node === 'latest' || $node === 'tracking' || $node === 'safety') && newData.exists()",
+          ".validate": "newData.hasChildren()"
+        }
+      }
+    },
+
+    "gpsLogs": {
+      ".read": "auth != null",
+      "$deviceId": {
+        "$entry": {
+          ".write": "$deviceId.matches(/^[A-Za-z0-9_-]{1,40}$/) && !data.exists() && newData.exists()",
+          ".validate": "newData.hasChildren()"
+        }
+      }
+    },
+
+    "trackingLogs": {
+      ".read": "auth != null",
+      "$deviceId": {
+        "$entry": {
+          ".write": "$deviceId.matches(/^[A-Za-z0-9_-]{1,40}$/) && !data.exists() && newData.exists()",
+          ".validate": "newData.hasChildren()"
+        }
+      }
+    }
+  }
+}

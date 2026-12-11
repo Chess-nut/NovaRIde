@@ -12,7 +12,6 @@
 // source behind it survives a demo right up until somebody asks where it
 // came from.
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:novaride/core/widgets/unavailable.dart';
 import 'package:novaride/features/auth/domain/entities/user_profile.dart';
@@ -68,14 +67,14 @@ void main() {
   }
 
   group('rider home', () {
-    testWidgets('greets the account that signed in', (tester) async {
+    testWidgets('leads with the helmet, not a demo persona', (tester) async {
       await signedInAt(tester, '/rider');
 
       expect(find.byType(HomePage), findsOneWidget);
-      expect(find.text('Juan Dela Cruz'), findsOneWidget);
-      expect(find.text('@juandc'), findsOneWidget);
-      // First and last word, so "Juan Dela Cruz" is JC and not JD.
-      expect(find.text('JC'), findsOneWidget);
+      expect(find.text('NovaRide'), findsOneWidget);
+      expect(find.text('No helmet yet'), findsOneWidget);
+      expect(find.text('Deor the great'), findsNothing);
+      expect(find.text('Rider #NV-08567'), findsNothing);
     });
 
     testWidgets('invents no telemetry', (tester) async {
@@ -84,33 +83,34 @@ void main() {
       for (final text in fabricated) {
         expect(find.text(text), findsNothing, reason: 'still showing "$text"');
       }
-      // Four readings with nothing behind them: impact, alcohol,
-      // location and speed. Battery, hardware, signal, distance and
-      // duration are gone from the screen rather than dashed: nothing
-      // will ever fill them.
-      expect(find.text(Unavailable.dash), findsNWidgets(4));
+      // Battery, hardware, signal, distance and duration are gone from
+      // the screen rather than dashed: nothing will ever fill them. The
+      // readings that are there say why they are empty, in words.
+      expect(find.text(Unavailable.dash), findsNothing);
+      expect(find.text('Not live'), findsOneWidget);
       expect(find.text('BATTERY'), findsNothing);
     });
 
     testWidgets('says plainly that no helmet is paired', (tester) async {
       await signedInAt(tester, '/rider');
-      // The pill, and each of the three sensors.
-      expect(find.text('No helmet'), findsOneWidget);
-      expect(find.text('NO HELMET'), findsNWidgets(3));
+      // The band, and each of the three sensors.
+      expect(find.text('No helmet yet'), findsOneWidget);
+      expect(find.text('No helmet'), findsNWidgets(3));
       expect(
-        find.text('Speed shows only while the helmet is live.'),
+        find.text('Speed shows while the helmet is live'),
         findsOneWidget,
       );
-      // A green "Live" over a row of em dashes was the contradiction.
-      expect(find.text('LIVE'), findsNothing);
-      expect(find.text('Connected'), findsNothing);
+      // A green "Working" over sensors with nothing behind them was the
+      // contradiction.
+      expect(find.text('Working'), findsNothing);
+      expect(find.text('Helmet connected'), findsNothing);
     });
   });
 
   group('rider profile', () {
     Future<void> openProfile(WidgetTester tester) async {
       await signedInAt(tester, '/rider');
-      await tester.tap(find.byIcon(Icons.person_outline).last);
+      await tester.tap(find.text('Profile').last);
       await tester.pumpAndSettle();
     }
 

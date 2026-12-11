@@ -1,4 +1,5 @@
-// The false-positive countdown, as the rider sees it.
+// The false-positive countdown, as the rider sees it (R3 in the v2
+// redesign: a 15 s ring, I'm OK, and Get help now).
 //
 // The gate's ticker re-arms every 250 ms until the countdown ends on the
 // real clock, so these tests pump frames by hand rather than settling.
@@ -9,6 +10,7 @@ import 'package:novaride/core/errors/failure.dart';
 import 'package:novaride/features/auth/domain/entities/user_role.dart';
 import 'package:novaride/features/auth/presentation/providers/auth_state.dart';
 import 'package:novaride/features/rider/domain/entities/rider_alert.dart';
+import 'package:novaride/features/rider/presentation/widgets/sos_countdown.dart';
 
 import 'support/fake_rider_alert_repository.dart';
 import 'support/mobile_app.dart';
@@ -34,16 +36,25 @@ RiderAlert _crash({
   timestamp: DateTime.now().subtract(age),
 );
 
+/// Numbers the app tried to call, in order.
+final List<String> _dialled = [];
+
+final _caller = sosCallerProvider.overrideWithValue((number) async {
+  _dialled.add(number);
+});
+
 Future<FakeRiderAlertRepository> _pump(
   WidgetTester tester, {
   LinkedRider? rider = _rider,
   List<RiderAlert> alerts = const [],
 }) async {
+  _dialled.clear();
   final repo = FakeRiderAlertRepository(rider: rider, alerts: alerts);
   await pumpMobileApp(
     tester,
     auth: AuthState.signedIn(profileFor(UserRole.rider)),
     riderAlerts: repo,
+    extraOverrides: [_caller],
     settle: false,
   );
   await _frames(tester);
@@ -56,7 +67,7 @@ Future<void> _frames(WidgetTester tester) async {
   }
 }
 
-final _cancelButton = find.text('I\'m OK — cancel alert');
+final _cancelButton = find.text('I’m OK');
 
 void main() {
   silenceAppLogger();
@@ -84,6 +95,7 @@ void main() {
 
     expect(repo.calls, ['cancel A-1 R-001 +standDown']);
     expect(find.text('Alert cancelled'), findsOneWidget);
+    expect(_dialled, isEmpty, reason: 'a false alarm never rings 122');
 
     await tester.tap(find.text('Close'));
     await _frames(tester);
@@ -138,6 +150,22 @@ void main() {
 
     expect(find.text('The dispatcher has been alerted'), findsOneWidget);
     expect(_cancelButton, findsNothing);
+    // kCallHotlineAfterCrash: an unanswered crash calls 122, once.
+    expect(_dialled, ['122']);
+    await tester.pump(const Duration(seconds: 1));
+    expect(_dialled, ['122']);
+  });
+
+  testWidgets('Get help now calls 122 straight away', (tester) async {
+    final repo = await _pump(tester, alerts: [_crash()]);
+
+    await tester.tap(find.text('Get help now'));
+    await _frames(tester);
+
+    expect(_dialled, ['122']);
+    expect(find.text('Getting you help'), findsOneWidget);
+    expect(_cancelButton, findsNothing);
+    expect(repo.calls, isEmpty, reason: 'the alert escalates on its own');
   });
 
   testWidgets('a refused cancel says so: the dispatcher has the alert', (
@@ -149,6 +177,7 @@ void main() {
       tester,
       auth: AuthState.signedIn(profileFor(UserRole.rider)),
       riderAlerts: repo,
+      extraOverrides: [_caller],
       settle: false,
     );
     await _frames(tester);

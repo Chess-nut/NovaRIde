@@ -88,6 +88,9 @@ flutter:
   # which is what drops the console back to the simulation.
   assets:
     - assets/config/
+    # The v2 redesign's icons, exported from Figma ("Kit · Icons") and
+    # drawn by lib/shared/widgets/nova_icon.dart.
+    - assets/icons/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

@@ -1,5 +1,6 @@
 // The SOS button on rider Home: a 10-second countdown that can be
-// cancelled, then one SOS alert for operations and the guardians.
+// cancelled (R4), then one SOS alert for dispatch and the guardians and
+// the "SOS active" checklist (R5).
 //
 // The countdown is a real Timer, so these tests pump time by hand rather
 // than settling.
@@ -80,7 +81,7 @@ void main() {
     final repo = await _pump(tester);
     await _pressSos(tester);
 
-    expect(find.text('SENDING SOS IN'), findsOneWidget);
+    expect(find.text('Sending SOS in'), findsOneWidget);
     expect(_shownSeconds(tester), 10);
     await _seconds(tester, 3);
     expect(_shownSeconds(tester), 7);
@@ -92,10 +93,10 @@ void main() {
     final repo = await _pump(tester);
     await _pressSos(tester);
 
-    await tester.tap(find.text('CANCEL — I\'M OK'));
+    await tester.tap(find.text('Cancel SOS'));
     await _seconds(tester, 12);
 
-    expect(find.text('SENDING SOS IN'), findsNothing);
+    expect(find.text('Sending SOS in'), findsNothing);
     expect(repo.calls, isEmpty);
     expect(_dialled, isEmpty);
   });
@@ -109,7 +110,7 @@ void main() {
 
     expect(repo.calls, ['sos R-001']);
     expect(_dialled, ['122']);
-    expect(find.text('SOS sent'), findsOneWidget);
+    expect(find.text('SOS active'), findsOneWidget);
 
     await _seconds(tester, 5);
     expect(repo.calls, hasLength(1)); // never twice
@@ -120,12 +121,12 @@ void main() {
     final repo = await _pump(tester);
     await _pressSos(tester);
 
-    await tester.tap(find.text('SEND NOW'));
+    await tester.tap(find.text('Send now'));
     await _frames(tester);
 
     expect(repo.calls, ['sos R-001']);
     expect(_dialled, ['122']);
-    expect(find.text('SOS sent'), findsOneWidget);
+    expect(find.text('SOS active'), findsOneWidget);
   });
 
   testWidgets('no connection: it says the SOS is queued, not sent', (
@@ -133,7 +134,7 @@ void main() {
   ) async {
     final repo = await _pump(tester)..holdSos = Completer<void>();
     await _pressSos(tester);
-    await tester.tap(find.text('SEND NOW'));
+    await tester.tap(find.text('Send now'));
     await _frames(tester);
     expect(find.text('Sending SOS…'), findsOneWidget);
 
@@ -143,24 +144,24 @@ void main() {
 
     repo.holdSos!.complete();
     await _frames(tester);
-    expect(find.text('SOS sent'), findsOneWidget);
+    expect(find.text('SOS active'), findsOneWidget);
   });
 
   testWidgets('a refusal offers Try again and 122', (tester) async {
     final repo = await _pump(tester)
       ..failSosWith = const PermissionFailure('refused');
     await _pressSos(tester);
-    await tester.tap(find.text('SEND NOW'));
+    await tester.tap(find.text('Send now'));
     await _frames(tester);
 
     expect(find.text('SOS didn\'t go through'), findsOneWidget);
-    expect(find.text('TRY AGAIN'), findsOneWidget);
-    expect(find.text('CALL 122'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+    expect(find.text('Call 122'), findsOneWidget);
 
     repo.failSosWith = null;
-    await tester.tap(find.text('TRY AGAIN'));
+    await tester.tap(find.text('Try again'));
     await _frames(tester);
-    expect(find.text('SOS sent'), findsOneWidget);
+    expect(find.text('SOS active'), findsOneWidget);
     expect(repo.calls, ['sos R-001', 'sos R-001']);
     expect(_dialled, ['122']); // the retry does not ring again
   });
@@ -171,14 +172,31 @@ void main() {
     final repo = await _pump(tester, rider: null);
     await _pressSos(tester);
 
-    expect(find.text('SOS can\'t reach operations yet'), findsOneWidget);
-    expect(find.text('CALL 122'), findsOneWidget);
+    expect(find.text('SOS can\'t reach dispatch yet'), findsOneWidget);
+    expect(find.text('Call 122'), findsOneWidget);
     await _seconds(tester, 11);
     expect(repo.calls, isEmpty);
     expect(_dialled, isEmpty); // no countdown ran, so no automatic call
 
-    await tester.tap(find.text('CALL 122'));
+    await tester.tap(find.text('Call 122'));
     await _frames(tester);
     expect(_dialled, ['122']);
+  });
+
+  testWidgets('SOS active lists what has actually happened', (tester) async {
+    await _pump(tester);
+    await _pressSos(tester);
+    await tester.tap(find.text('Send now'));
+    await _frames(tester);
+
+    expect(find.text('SOS active'), findsOneWidget);
+    expect(find.text('NovaRide dispatch alerted'), findsOneWidget);
+    expect(find.text('Call to 122 started'), findsOneWidget);
+    expect(find.text('Dispatcher response'), findsOneWidget);
+    expect(find.text('Waiting'), findsOneWidget);
+    // Only a dispatcher can close an SOS, so the rider's button only
+    // closes the screen.
+    expect(find.text('I’m safe — close'), findsOneWidget);
+    expect(find.textContaining('end SOS'), findsNothing);
   });
 }

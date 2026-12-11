@@ -123,7 +123,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('a live helmet shows what it sent and dashes the rest', (
+    testWidgets('a live helmet reads in words, raw numbers kept off Home', (
       tester,
     ) async {
       await showHome(
@@ -133,29 +133,51 @@ void main() {
         ),
       );
 
-      expect(find.text('Connected'), findsOneWidget);
-      expect(find.text('1.01 g'), findsOneWidget);
-      expect(find.text('512'), findsOneWidget);
-      expect(find.text('RAW ALCOHOL INDEX'), findsOneWidget);
-      expect(find.textContaining('%'), findsNothing);
+      expect(find.text('Helmet connected'), findsOneWidget);
+      expect(find.text('Crash detection is on · just now'), findsOneWidget);
+      expect(find.text('Working'), findsOneWidget); // crash sensor
+      expect(find.text('None detected'), findsOneWidget); // alcohol
       // No position on this node: not "No fix", which would be a claim.
-      expect(find.text('NO FIX'), findsNothing);
-      expect(find.text('NO READING'), findsOneWidget); // location
-      // Impact's and alcohol's status lines.
-      expect(find.text('LIVE'), findsNWidgets(2));
-      // Live and fine: no banner under the rider card.
-      expect(find.textContaining('Helmet offline'), findsNothing);
-      // Location and speed have nothing behind them.
-      expect(find.text(Unavailable.dash), findsNWidgets(2));
+      expect(find.text('No fix'), findsNothing);
+      expect(find.text('No reading'), findsOneWidget); // location
+      // Live, but no speed without a current fix.
+      expect(find.text('No GPS fix'), findsOneWidget);
+      expect(find.text('Current speed'), findsOneWidget);
+      // The raw readings moved to Helmet → Technical details.
+      expect(find.text('1.01 g'), findsNothing);
+      expect(find.text('512'), findsNothing);
+      expect(find.textContaining('%'), findsNothing);
       // Gone for good: tiles that could only ever be dashes.
       expect(find.text('BATTERY'), findsNothing);
       expect(find.text('HARDWARE'), findsNothing);
       expect(find.text('SIGNAL'), findsNothing);
       expect(find.text('CURRENT TRIP'), findsNothing);
-      expect(find.text('CURRENT SPEED'), findsOneWidget);
+      expect(find.text('Tap to start a 10-second countdown'), findsOneWidget);
     });
 
-    testWidgets('a missing alcohol index is a dash, never 0', (tester) async {
+    testWidgets('Technical details shows every raw reading', (tester) async {
+      await showHome(
+        tester,
+        FakeHelmetTelemetryRepository(
+          telemetry: HelmetTelemetry.fromMap(_liveNode()),
+        ),
+      );
+      await tester.tap(find.text('Helmet'));
+      await tester.pumpAndSettle();
+      expect(find.text('Safety checks'), findsOneWidget);
+      await tester.ensureVisible(find.text('Technical details'));
+      await tester.tap(find.text('Technical details'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1.012 g'), findsOneWidget);
+      // The MQ-3's raw ADC count and its relative index.
+      expect(find.text('512'), findsNWidgets(2));
+      expect(find.text('cellular'), findsOneWidget);
+    });
+
+    testWidgets('a missing alcohol index is "No reading", never 0', (
+      tester,
+    ) async {
       final node = _liveNode()..remove('alcoholRelativeIndex');
       await showHome(
         tester,
@@ -163,12 +185,12 @@ void main() {
       );
 
       expect(find.text('0'), findsNothing);
-      expect(find.text('Below threshold'), findsNothing);
+      expect(find.text('None detected'), findsNothing);
       // Alcohol and location.
-      expect(find.text('NO READING'), findsNWidgets(2));
+      expect(find.text('No reading'), findsNWidgets(2));
     });
 
-    testWidgets('the device alert takes over the status card', (tester) async {
+    testWidgets('the device alert takes over the status band', (tester) async {
       await showHome(
         tester,
         FakeHelmetTelemetryRepository(
@@ -178,11 +200,11 @@ void main() {
           }),
         ),
       );
-      // The pill, the banner, and the tile's own status line.
+      // The band, and the sensor's own word.
       expect(find.text('Alcohol detected'), findsOneWidget);
       expect(find.textContaining('Please don\'t ride'), findsOneWidget);
-      expect(find.text('ALERT'), findsOneWidget);
-      expect(find.text('Connected'), findsNothing);
+      expect(find.text('Detected'), findsOneWidget);
+      expect(find.text('Helmet connected'), findsNothing);
     });
 
     testWidgets('a quiet helmet is offline even though it says online', (
@@ -196,20 +218,22 @@ void main() {
         FakeHelmetTelemetryRepository(telemetry: HelmetTelemetry.fromMap(node)),
       );
 
-      expect(find.textContaining('Helmet offline · last report'), findsOneWidget);
-      expect(find.text('Offline'), findsOneWidget);
-      expect(find.text('Connected'), findsNothing);
-      expect(find.text('STALE'), findsNWidgets(2)); // impact, alcohol
-      expect(find.text('LIVE'), findsNothing);
+      expect(find.text('Helmet offline'), findsOneWidget);
+      expect(find.textContaining('Last heard 10 min ago'), findsOneWidget);
+      expect(find.text('Helmet connected'), findsNothing);
+      expect(find.text('Not live'), findsOneWidget);
+      // Crash sensor, alcohol and location.
+      expect(find.text('No reading'), findsNWidgets(3));
       // An old verdict is not repeated as if it were current.
-      expect(find.text('Below threshold'), findsNothing);
+      expect(find.text('None detected'), findsNothing);
+      expect(find.text('Works without the helmet'), findsOneWidget);
     });
 
     testWidgets('nothing at that id is "No helmet"', (tester) async {
       await showHome(tester, FakeHelmetTelemetryRepository());
-      // The pill, then each of the three sensors.
-      expect(find.text('No helmet'), findsOneWidget);
-      expect(find.text('NO HELMET'), findsNWidgets(3));
+      expect(find.text('No helmet yet'), findsOneWidget);
+      // Each of the three sensors.
+      expect(find.text('No helmet'), findsNWidgets(3));
     });
 
     testWidgets('before the first snapshot it says so', (tester) async {
@@ -220,8 +244,8 @@ void main() {
         FakeHelmetTelemetryRepository.controlled(controller),
       );
 
-      expect(find.text('Connecting…'), findsOneWidget);
-      expect(find.text('CONNECTING…'), findsNWidgets(3));
+      // The band and each of the three sensors.
+      expect(find.text('Connecting…'), findsNWidgets(4));
     });
 
     testWidgets('a stream error shows its sentence, not a number', (
@@ -237,16 +261,15 @@ void main() {
       controller.addError(const PermissionFailure('Not allowed to read.'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Not allowed to read.'), findsOneWidget);
-      expect(find.text('Retry'), findsOneWidget);
-      expect(find.text('Error'), findsOneWidget);
-      expect(find.text('ERROR'), findsNWidgets(3));
-      // Three sensors and the speed.
-      expect(find.text(Unavailable.dash), findsNWidgets(4));
+      expect(find.text('Can\'t reach helmet data'), findsOneWidget);
+      expect(find.text('Not allowed to read. Tap to retry.'), findsOneWidget);
+      expect(find.text('Error'), findsNWidgets(3));
+      expect(find.text('Not live'), findsOneWidget);
+      expect(find.text(Unavailable.dash), findsNothing);
     });
 
-    // Signal's smallest step is the 12px caption. The old home went down
-    // to 9px, which a rider glancing at a mounted phone cannot read.
+    // The redesign's smallest step is the 12px label. The old home went
+    // down to 9px, which a rider glancing at a mounted phone cannot read.
     testWidgets('no text is smaller than 12px', (tester) async {
       await showHome(
         tester,

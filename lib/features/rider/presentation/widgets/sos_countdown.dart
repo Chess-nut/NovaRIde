@@ -24,6 +24,14 @@
 /// raise an alert at all, and the screen says that too, without calling —
 /// no countdown has run, so the press may have been an accident. Every
 /// outcome offers the call again.
+///
+/// **What the rider sees** (R4 and R5 in the v2 redesign): a ring counting
+/// down from 10 with what will happen and Send now / Cancel SOS; then
+/// "SOS active" with a live checklist of what has actually happened —
+/// dispatch alerted, guardians alerted, the call started, the dispatcher's
+/// response from the alert's own status — and where the helmet is.
+/// "I'm safe — close" only closes the screen: the alert stays open until
+/// a dispatcher, who can reach the rider, resolves it.
 library;
 
 import 'dart:async';
@@ -38,7 +46,13 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:novaride/app/di.dart';
 import 'package:novaride/core/errors/failure.dart';
 import 'package:novaride/core/utils/app_logger.dart';
+import 'package:novaride/core/utils/coordinates.dart';
 import 'package:novaride/shared/theme.dart';
+import 'package:novaride/shared/widgets/nova_kit.dart';
+
+import '../../../guardian/domain/entities/guardian_link.dart';
+import '../../domain/entities/rider_alert.dart';
+import '../providers/emergency_contacts_provider.dart';
 
 import '../providers/helmet_telemetry_provider.dart';
 import '../providers/rider_alerts_provider.dart';
@@ -79,12 +93,16 @@ Future<void> showSosCountdown(BuildContext context) {
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: false,
-    barrierColor: Colors.black.withValues(alpha: 0.9),
+    barrierColor: NovaColors.background,
     pageBuilder: (_, _, _) => const SosCountdownScreen(),
   );
 }
 
 enum _Phase { counting, sending, sent, queued, failed, notLinked }
+
+/// Where the automatic call to [kSosHotline] is. The phone app takes over
+/// once it starts, so "started" is as far as the app can know.
+enum _Call { notYet, connecting, started, failed }
 
 class SosCountdownScreen extends ConsumerStatefulWidget {
   const SosCountdownScreen({super.key});
@@ -98,6 +116,18 @@ class _SosCountdownState extends ConsumerState<SosCountdownScreen> {
   int _left = kSosCountdown.inSeconds;
   _Phase _phase = _Phase.counting;
   bool _called = false;
+  _Call _call = _Call.notYet;
+
+  /// The alert, once [RiderAlertRepository.sendSos] has returned its id.
+  String? _alertId;
+
+  /// When the server confirmed the alert (by the phone's clock).
+  DateTime? _sentAt;
+  DateTime? _callStartedAt;
+
+  /// The position sent with the alert, if the helmet had one.
+  double? _lat;
+  double? _lng;
 
   @override
   void initState() {
@@ -146,13 +176,15 @@ class _SosCountdownState extends ConsumerState<SosCountdownScreen> {
       setState(() => _phase = _Phase.notLinked);
       return;
     }
+    final t = ref.read(helmetTelemetryProvider).value;
     setState(() {
       _phase = _Phase.sending;
       _left = 0;
+      _lat = t?.lat;
+      _lng = t?.lng;
     });
     HapticFeedback.heavyImpact();
 
-    final t = ref.read(helmetTelemetryProvider).value;
     final send = ref
         .read(riderAlertRepositoryProvider)
         .sendSos(
@@ -168,17 +200,27 @@ class _SosCountdownState extends ConsumerState<SosCountdownScreen> {
       _callHotline();
     }
     try {
-      await send.timeout(kSosConfirmWithin);
+      final id = await send.timeout(kSosConfirmWithin);
       if (!mounted) return;
-      setState(() => _phase = _Phase.sent);
+      setState(() {
+        _alertId = id;
+        _sentAt = DateTime.now();
+        _phase = _Phase.sent;
+      });
     } on TimeoutException {
       // Still queued: Firestore sends it once the phone is back online.
       if (!mounted) return;
       setState(() => _phase = _Phase.queued);
       unawaited(
         send
-            .then((_) {
-              if (mounted) setState(() => _phase = _Phase.sent);
+            .then((id) {
+              if (mounted) {
+                setState(() {
+                  _alertId = id;
+                  _sentAt = DateTime.now();
+                  _phase = _Phase.sent;
+                });
+              }
             })
             .catchError((Object e, StackTrace s) {
               AppLogger.e('Queued SOS failed', error: e, stackTrace: s);
@@ -197,26 +239,94 @@ class _SosCountdownState extends ConsumerState<SosCountdownScreen> {
     Navigator.of(context).pop();
   }
 
+  /// Leaves the screen. The SOS stays open at dispatch: only a dispatcher
+  /// can close it, once they have reached the rider.
   void _close() => Navigator.of(context).pop();
 
   void _callHotline() {
     final call = ref.read(sosCallerProvider);
+    setState(() => _call = _Call.connecting);
     unawaited(
-      call(kSosHotline).catchError((Object e, StackTrace s) {
-        AppLogger.w('Calling $kSosHotline failed', error: e, stackTrace: s);
-        if (mounted) {
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            const SnackBar(
-              content: Text('Couldn\'t start the call. Dial $kSosHotline.'),
-            ),
-          );
-        }
-      }),
+      call(kSosHotline)
+          .then((_) {
+            if (mounted) {
+              setState(() {
+                _call = _Call.started;
+                _callStartedAt = DateTime.now();
+              });
+            }
+          })
+          .catchError((Object e, StackTrace s) {
+            AppLogger.w('Calling $kSosHotline failed', error: e, stackTrace: s);
+            if (!mounted) return;
+            setState(() => _call = _Call.failed);
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              const SnackBar(
+                content: Text('Couldn\'t start the call. Dial $kSosHotline.'),
+              ),
+            );
+          }),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final guardians = ref.watch(riderGuardiansProvider).value ??
+        const <GuardianLink>[];
+    final names = [
+      for (final g in guardians)
+        if (kitFirstName(g.guardianName).isNotEmpty)
+          kitFirstName(g.guardianName),
+    ];
+    final guardianNames = names.isEmpty
+        ? null
+        : names.length > 3
+        ? kitJoin([...names.take(2), '${names.length - 2} more'])
+        : kitJoin(names);
+
+    final Widget body = switch (_phase) {
+      _Phase.counting => _Counting(
+        left: _left,
+        guardianNames: guardianNames,
+        onCancel: _cancel,
+        onSendNow: _send,
+      ),
+      _Phase.sending || _Phase.sent || _Phase.queued => _Active(
+        phase: _phase,
+        guardianNames: guardianNames,
+        call: _call,
+        sentAt: _sentAt,
+        callStartedAt: _callStartedAt,
+        alertId: _alertId,
+        lat: _lat,
+        lng: _lng,
+        onCall: _callHotline,
+        onClose: _close,
+      ),
+      _Phase.failed => _Outcome(
+        glyph: NovaGlyph.alertCircle,
+        tone: KitTone.critical,
+        title: 'SOS didn\'t go through',
+        body:
+            'NovaRide couldn\'t send your alert. Try again — the call to '
+            '$kSosHotline has already started.',
+        onRetry: _send,
+        onCall: _callHotline,
+        onClose: _close,
+      ),
+      _Phase.notLinked => _Outcome(
+        glyph: NovaGlyph.shield,
+        tone: KitTone.warning,
+        title: 'SOS can\'t reach dispatch yet',
+        body:
+            'Your account isn\'t linked to a NovaRide rider profile, so '
+            'there is no one to alert. Ask operations to link it. If you '
+            'need help now, call $kSosHotline.',
+        onCall: _callHotline,
+        onClose: _close,
+      ),
+    };
+
     return PopScope(
       // Back during the countdown is a cancel; while sending it is not.
       canPop: _phase != _Phase.sending,
@@ -224,69 +334,12 @@ class _SosCountdownState extends ConsumerState<SosCountdownScreen> {
         if (didPop) _ticker?.cancel();
       },
       child: Material(
-        color: Colors.transparent,
+        color: NovaColors.background,
         child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
-            child: switch (_phase) {
-              _Phase.counting => _Counting(
-                left: _left,
-                onCancel: _cancel,
-                onSendNow: _send,
-              ),
-              _Phase.sending => const _Outcome(
-                icon: Icons.sos,
-                color: NovaColors.red,
-                title: 'Sending SOS…',
-                body: 'Alerting NovaRide operations and your guardians.',
-                busy: true,
-              ),
-              _Phase.sent => _Outcome(
-                icon: Icons.check_circle,
-                color: NovaColors.green,
-                title: 'SOS sent',
-                body:
-                    'NovaRide operations and your guardians can see your '
-                    'alert now, with your helmet\'s last location. Your '
-                    'phone is calling $kSosHotline. Stay where you are if '
-                    'it is safe.',
-                onCall: _callHotline,
-                onClose: _close,
-              ),
-              _Phase.queued => _Outcome(
-                icon: Icons.cloud_off,
-                color: NovaColors.amber,
-                title: 'Not confirmed yet',
-                body:
-                    'Your phone has no connection. The SOS is saved and will '
-                    'send as soon as you are back online. Your phone is '
-                    'calling $kSosHotline.',
-                onCall: _callHotline,
-                onClose: _close,
-              ),
-              _Phase.failed => _Outcome(
-                icon: Icons.error_outline,
-                color: NovaColors.red,
-                title: 'SOS didn\'t go through',
-                body:
-                    'NovaRide couldn\'t send your alert. Try again — the '
-                    'call to $kSosHotline has already started.',
-                onRetry: _send,
-                onCall: _callHotline,
-                onClose: _close,
-              ),
-              _Phase.notLinked => _Outcome(
-                icon: Icons.link_off,
-                color: NovaColors.amber,
-                title: 'SOS can\'t reach operations yet',
-                body:
-                    'Your account isn\'t linked to a NovaRide rider profile, '
-                    'so there is no one to alert. Ask operations to link it. '
-                    'If you need help now, call $kSosHotline.',
-                onCall: _callHotline,
-                onClose: _close,
-              ),
-            },
+          child: CustomScrollView(
+            slivers: [
+              SliverFillRemaining(hasScrollBody: false, child: body),
+            ],
           ),
         ),
       ),
@@ -294,245 +347,425 @@ class _SosCountdownState extends ConsumerState<SosCountdownScreen> {
   }
 }
 
-/// The big number, Cancel and Send now.
+// ---------------------------------------------------------------------------
+// R4 · the countdown
+// ---------------------------------------------------------------------------
+
+/// "Sending SOS in", the ring, what will happen, Send now and Cancel SOS.
 class _Counting extends StatelessWidget {
   const _Counting({
     required this.left,
+    required this.guardianNames,
     required this.onCancel,
     required this.onSendNow,
   });
 
   final int left;
+  final String? guardianNames;
   final VoidCallback onCancel;
   final VoidCallback onSendNow;
 
   @override
   Widget build(BuildContext context) {
     final total = kSosCountdown.inSeconds;
-    return Column(
-      children: [
-        const Spacer(),
-        const Text(
-          'SENDING SOS IN',
-          style: TextStyle(
-            color: NovaColors.secondaryText,
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1.5,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            header: true,
+            child: const Text(
+              'Sending SOS in',
+              textAlign: TextAlign.center,
+              style: KitText.headlineL,
+            ),
           ),
-        ),
-        const SizedBox(height: 24),
-        Semantics(
-          liveRegion: true,
-          label: 'Sending SOS in $left seconds',
-          excludeSemantics: true,
-          child: SizedBox(
-            width: 200,
-            height: 200,
-            child: Stack(
-              alignment: Alignment.center,
+          const SizedBox(height: 16),
+          Center(
+            child: KitCountdownRing(
+              seconds: left,
+              fraction: left / total,
+              caption: 'seconds',
+              numberKey: const ValueKey('sos-seconds'),
+              semanticLabel: 'Sending SOS in $left seconds',
+            ),
+          ),
+          const SizedBox(height: 16),
+          KitCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SizedBox.expand(
-                  child: CircularProgressIndicator(
-                    value: left / total,
-                    strokeWidth: 10,
-                    color: NovaColors.red,
-                    backgroundColor: NovaColors.cardBorder,
-                  ),
-                ),
                 Text(
-                  '$left',
-                  key: const ValueKey('sos-seconds'),
-                  style: const TextStyle(
-                    color: NovaColors.primaryText,
-                    fontSize: 72,
-                    fontWeight: FontWeight.w800,
+                  'Then NovaRide will',
+                  style: KitText.labelM.copyWith(
+                    color: NovaColors.secondaryText,
                   ),
                 ),
+                const SizedBox(height: 14),
+                const _Step(glyph: NovaGlyph.shield, text: 'Alert NovaRide dispatch'),
+                if (guardianNames != null) ...[
+                  const SizedBox(height: 14),
+                  _Step(glyph: NovaGlyph.user, text: 'Alert $guardianNames'),
+                ],
+                const SizedBox(height: 14),
+                const _Step(glyph: NovaGlyph.phone, text: 'Call $kSosHotline'),
               ],
             ),
           ),
-        ),
-        const SizedBox(height: 24),
-        const Text(
-          'NovaRide operations and your guardians will be alerted with your '
-          'helmet\'s location, and your phone will call $kSosHotline.',
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: NovaColors.primaryText,
-            fontSize: 15,
-            height: 1.4,
-          ),
-        ),
-        const Spacer(),
-        SizedBox(
-          width: double.infinity,
-          height: 64,
-          child: FilledButton(
-            onPressed: onCancel,
-            style: FilledButton.styleFrom(
-              backgroundColor: NovaColors.green,
-              foregroundColor: Colors.black,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-            ),
-            child: const Text(
-              'CANCEL — I\'M OK',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        SizedBox(
-          width: double.infinity,
-          height: 52,
-          child: OutlinedButton(
+          const SizedBox(height: 16),
+          const Spacer(),
+          KitButton(
+            kind: KitButtonKind.emergency,
+            label: 'Send now',
             onPressed: onSendNow,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: NovaColors.red,
-              side: const BorderSide(color: NovaColors.red),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-            ),
-            child: const Text(
-              'SEND NOW',
-              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-            ),
           ),
-        ),
+          const SizedBox(height: 16),
+          KitButton(
+            kind: KitButtonKind.secondary,
+            label: 'Cancel SOS',
+            height: 72,
+            onPressed: onCancel,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Step extends StatelessWidget {
+  const _Step({required this.glyph, required this.text});
+
+  final NovaGlyph glyph;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        KitIconCircle(glyph: glyph, color: NovaColors.red),
+        const SizedBox(width: 12),
+        Expanded(child: Text(text, style: KitText.titleM)),
       ],
     );
   }
 }
 
-/// What happened, and what the rider can do next.
+// ---------------------------------------------------------------------------
+// R5 · SOS active
+// ---------------------------------------------------------------------------
+
+/// After the countdown: what has actually happened, where the rider is,
+/// and the call again.
+class _Active extends ConsumerWidget {
+  const _Active({
+    required this.phase,
+    required this.guardianNames,
+    required this.call,
+    required this.sentAt,
+    required this.callStartedAt,
+    required this.alertId,
+    required this.lat,
+    required this.lng,
+    required this.onCall,
+    required this.onClose,
+  });
+
+  final _Phase phase;
+  final String? guardianNames;
+  final _Call call;
+  final DateTime? sentAt;
+  final DateTime? callStartedAt;
+  final String? alertId;
+  final double? lat;
+  final double? lng;
+  final VoidCallback onCall;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final now = ref.watch(helmetClockProvider).value ?? DateTime.now();
+    final telemetry = ref.watch(helmetTelemetryProvider).value;
+    RiderAlert? alert;
+    for (final a in ref.watch(riderAlertsProvider).value ?? const <RiderAlert>[]) {
+      if (a.id == alertId) alert = a;
+    }
+    final hasPosition = lat != null && lng != null;
+    final sent = phase == _Phase.sent;
+    final sentTime = sentAt == null ? null : kitClock(sentAt!);
+
+    final (KitTone tone, NovaGlyph glyph, String title, String subtitle) =
+        switch (phase) {
+          _Phase.queued => (
+            KitTone.warning,
+            NovaGlyph.triangleAlert,
+            'Not confirmed yet',
+            'No connection. Your SOS is saved and sends as soon as you\'re '
+                'back online.',
+          ),
+          _Phase.sent => (
+            KitTone.critical,
+            NovaGlyph.alertCircle,
+            'SOS active',
+            'Sent at ${sentTime ?? 'just now'} · '
+                '${hasPosition ? 'sharing your location' : 'no GPS fix to share'}',
+          ),
+          _ => (
+            KitTone.critical,
+            NovaGlyph.alertCircle,
+            'Sending SOS…',
+            'Alerting NovaRide dispatch and your guardians.',
+          ),
+        };
+
+    Widget delivery(String done, String pending) => switch (phase) {
+      _Phase.sent => KitCheckRow(
+        glyph: NovaGlyph.checkCircle,
+        color: NovaColors.green,
+        text: done,
+        time: sentTime,
+      ),
+      _Phase.queued => KitCheckRow(
+        glyph: NovaGlyph.clock,
+        color: NovaColors.amber,
+        text: pending,
+        pill: const KitStatusPill(label: 'Queued', tone: KitTone.warning),
+      ),
+      _ => KitCheckRow(
+        glyph: NovaGlyph.loader,
+        color: NovaColors.cyan,
+        text: pending,
+        pill: const KitStatusPill(label: 'Sending', tone: KitTone.action),
+      ),
+    };
+
+    final callRow = switch (call) {
+      _Call.started => KitCheckRow(
+        glyph: NovaGlyph.checkCircle,
+        color: NovaColors.green,
+        text: 'Call to $kSosHotline started',
+        time: callStartedAt == null ? null : kitClock(callStartedAt!),
+      ),
+      _Call.failed => const KitCheckRow(
+        glyph: NovaGlyph.triangleAlert,
+        color: NovaColors.amber,
+        text: 'Couldn\'t start the call',
+        pill: KitStatusPill(label: 'Dial $kSosHotline', tone: KitTone.warning),
+      ),
+      _Call.connecting => const KitCheckRow(
+        glyph: NovaGlyph.loader,
+        color: NovaColors.cyan,
+        text: 'Calling $kSosHotline',
+        pill: KitStatusPill(label: 'Connecting', tone: KitTone.action),
+      ),
+      _Call.notYet => const KitCheckRow(
+        glyph: NovaGlyph.circle,
+        color: NovaColors.offline,
+        text: 'Call $kSosHotline',
+        pill: KitStatusPill(label: 'Next', tone: KitTone.offline),
+      ),
+    };
+
+    final dispatcherRow = switch (sent ? alert?.status : null) {
+      RiderAlertStatus.acknowledged => const KitCheckRow(
+        glyph: NovaGlyph.checkCircle,
+        color: NovaColors.green,
+        text: 'Seen by dispatch',
+        pill: KitStatusPill(label: 'Seen', tone: KitTone.action),
+      ),
+      RiderAlertStatus.dispatched => const KitCheckRow(
+        glyph: NovaGlyph.checkCircle,
+        color: NovaColors.green,
+        text: 'Help is on the way',
+        pill: KitStatusPill(label: 'Dispatched', tone: KitTone.action),
+      ),
+      RiderAlertStatus.resolved => const KitCheckRow(
+        glyph: NovaGlyph.checkCircle,
+        color: NovaColors.green,
+        text: 'Dispatch closed your SOS',
+        pill: KitStatusPill(label: 'Resolved', tone: KitTone.safe),
+      ),
+      _ => const KitCheckRow(
+        glyph: NovaGlyph.circle,
+        color: NovaColors.offline,
+        text: 'Dispatcher response',
+        pill: KitStatusPill(label: 'Waiting', tone: KitTone.offline),
+      ),
+    };
+
+    final fixAt = telemetry?.positionAt;
+    final locationDetail = !hasPosition
+        ? 'Dispatch sees your position once the helmet has a GPS fix.'
+        : fixAt == null
+        ? 'The helmet reports every 30 s'
+        : 'The helmet reports every 30 s · last fix ${kitAgo(fixAt, now)}';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          KitStatusBand(tone: tone, glyph: glyph, title: title, subtitle: subtitle),
+          const SizedBox(height: 16),
+          KitCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Semantics(
+                  header: true,
+                  child: const Text('What’s happening', style: KitText.titleM),
+                ),
+                const SizedBox(height: 14),
+                delivery('NovaRide dispatch alerted', 'NovaRide dispatch'),
+                if (guardianNames != null) ...[
+                  const SizedBox(height: 14),
+                  delivery('$guardianNames alerted', guardianNames!),
+                ],
+                const SizedBox(height: 14),
+                callRow,
+                const SizedBox(height: 14),
+                dispatcherRow,
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          KitCard(
+            child: Row(
+              children: [
+                const KitIconCircle(
+                  glyph: NovaGlyph.mapPin,
+                  color: NovaColors.cyan,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        hasPosition
+                            ? '${formatLatitude(lat!)}, ${formatLongitude(lng!)}'
+                            : 'No GPS fix to share',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: KitText.titleM,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(locationDetail, style: KitText.bodyM),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            'If you can, move somewhere safe and keep your phone with you. '
+            'Dispatch closes the SOS once they’ve reached you.',
+            style: KitText.bodyM,
+          ),
+          const SizedBox(height: 16),
+          const Spacer(),
+          KitButton(
+            kind: KitButtonKind.emergencyOutline,
+            icon: NovaGlyph.phone,
+            label: 'Call $kSosHotline again',
+            onPressed: onCall,
+          ),
+          const SizedBox(height: 16),
+          KitButton(
+            kind: KitButtonKind.secondary,
+            label: 'I’m safe — close',
+            onPressed: phase == _Phase.sending ? null : onClose,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Outcomes that need the rider to act
+// ---------------------------------------------------------------------------
+
+/// What went wrong, and what the rider can do next.
 class _Outcome extends StatelessWidget {
   const _Outcome({
-    required this.icon,
-    required this.color,
+    required this.glyph,
+    required this.tone,
     required this.title,
     required this.body,
-    this.busy = false,
     this.onRetry,
     this.onCall,
     this.onClose,
   });
 
-  final IconData icon;
-  final Color color;
+  final NovaGlyph glyph;
+  final KitTone tone;
   final String title;
   final String body;
-  final bool busy;
   final VoidCallback? onRetry;
   final VoidCallback? onCall;
   final VoidCallback? onClose;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        const Spacer(),
-        Container(
-          width: 120,
-          height: 120,
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.15),
-            shape: BoxShape.circle,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Spacer(),
+          Center(
+            child: KitIconCircle(
+              glyph: glyph,
+              color: tone.color,
+              size: 64,
+              iconSize: 32,
+            ),
           ),
-          child: busy
-              ? Padding(
-                  padding: const EdgeInsets.all(34),
-                  child: CircularProgressIndicator(
-                    color: color,
-                    strokeWidth: 5,
-                  ),
-                )
-              : Icon(icon, color: color, size: 56),
-        ),
-        const SizedBox(height: 24),
-        Semantics(
-          liveRegion: true,
-          child: Text(
-            title,
+          const SizedBox(height: 16),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              title,
+              textAlign: TextAlign.center,
+              style: KitText.headlineL,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            body,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: NovaColors.primaryText,
-              fontSize: 24,
-              fontWeight: FontWeight.w800,
-            ),
+            style: KitText.bodyL.copyWith(color: NovaColors.secondaryText),
           ),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          body,
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            color: NovaColors.secondaryText,
-            fontSize: 15,
-            height: 1.4,
-          ),
-        ),
-        const Spacer(),
-        if (onRetry != null) ...[
-          SizedBox(
-            width: double.infinity,
-            height: 56,
-            child: FilledButton(
+          const SizedBox(height: 16),
+          const Spacer(),
+          if (onRetry != null) ...[
+            KitButton(
+              kind: KitButtonKind.emergency,
+              label: 'Try again',
               onPressed: onRetry,
-              style: FilledButton.styleFrom(
-                backgroundColor: NovaColors.red,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
-              child: const Text(
-                'TRY AGAIN',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-              ),
             ),
-          ),
-          const SizedBox(height: 12),
-        ],
-        if (onCall != null) ...[
-          SizedBox(
-            width: double.infinity,
-            height: 56,
-            child: OutlinedButton.icon(
+            const SizedBox(height: 16),
+          ],
+          if (onCall != null) ...[
+            KitButton(
+              kind: KitButtonKind.emergencyOutline,
+              icon: NovaGlyph.phone,
+              label: 'Call $kSosHotline',
               onPressed: onCall,
-              icon: const Icon(Icons.call),
-              label: const Text(
-                'CALL $kSosHotline',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-              ),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: NovaColors.primaryText,
-                side: const BorderSide(color: NovaColors.cardBorder),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
             ),
-          ),
-          const SizedBox(height: 12),
-        ],
-        if (onClose != null)
-          SizedBox(
-            width: double.infinity,
-            height: 48,
-            child: TextButton(
+            const SizedBox(height: 16),
+          ],
+          if (onClose != null)
+            KitButton(
+              kind: KitButtonKind.ghost,
+              label: 'Close',
+              height: 48,
               onPressed: onClose,
-              child: const Text(
-                'Close',
-                style: TextStyle(
-                  color: NovaColors.secondaryText,
-                  fontSize: 15,
-                ),
-              ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }

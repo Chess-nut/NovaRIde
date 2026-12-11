@@ -43,6 +43,7 @@ class NovaLiveMap extends StatefulWidget {
     this.padding = EdgeInsets.zero,
     this.zoom = 16,
     this.preview = false,
+    this.marker,
   });
 
   final double? lat;
@@ -64,6 +65,10 @@ class NovaLiveMap extends StatefulWidget {
   /// A small, still map inside a scrolling page: no gestures, so the page
   /// scrolls instead.
   final bool preview;
+
+  /// Drawn at the helmet's position instead of the default dot-and-ring
+  /// pin, e.g. the redesign's icon pin. Kept within 64 × 64.
+  final Widget? marker;
 
   @override
   State<NovaLiveMap> createState() => _NovaLiveMapState();
@@ -146,7 +151,9 @@ class _NovaLiveMapState extends State<NovaLiveMap> {
                 point: position,
                 width: 64,
                 height: 64,
-                child: _Pin(color: widget.pinColor),
+                child: widget.marker == null
+                    ? _Pin(color: widget.pinColor)
+                    : Center(child: widget.marker),
               ),
             ],
           ),

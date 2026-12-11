@@ -10,10 +10,10 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/constants/app_routes.dart';
 import '../../../../core/errors/firebase_failure_mapper.dart';
-import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_spacing.dart';
 import '../../../../core/widgets/nova_buttons.dart';
 import '../../../../core/widgets/nova_lists.dart';
+import '../../../../shared/widgets/nova_kit.dart';
 import '../../../rider/domain/entities/helmet_telemetry.dart';
 import '../../../rider/presentation/providers/helmet_telemetry_provider.dart';
 import '../providers/guardian_providers.dart';
@@ -123,8 +123,8 @@ Future<void> callNumber(BuildContext context, String phone) => openExternal(
 
 // ------------------------------------------------------------- bottom bar
 
-/// Home, Map, Alerts, Profile. A dot on Alerts while a crash or SOS is
-/// being worked.
+/// Home, Map, Alerts, Profile ("Nav bar / Guardian" in the v2 redesign).
+/// A red dot on Alerts while a crash or SOS is being worked.
 class GuardianBottomNavBar extends ConsumerWidget {
   const GuardianBottomNavBar({super.key, required this.selectedIndex});
 
@@ -139,71 +139,26 @@ class GuardianBottomNavBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final colors = context.colors;
     final alerts = ref.watch(followedAlertsProvider).value ?? const [];
     final emergency = activeEmergencyIn(alerts) != null;
 
-    const items = [
-      (Icons.home_outlined, 'Home'),
-      (Icons.map_outlined, 'Map'),
-      (Icons.notifications_none, 'Alerts'),
-      (Icons.person_outline, 'Profile'),
-    ];
-
-    return NavigationBarTheme(
-      data: NavigationBarThemeData(
-        backgroundColor: colors.surfaceRaised,
-        indicatorColor: colors.border,
-        height: 72,
-        labelTextStyle: WidgetStateProperty.resolveWith(
-          (states) => TextStyle(
-            fontSize: 12,
-            fontWeight: states.contains(WidgetState.selected)
-                ? FontWeight.w600
-                : FontWeight.w500,
-            color: states.contains(WidgetState.selected)
-                ? colors.textPrimary
-                : colors.textSecondary,
-          ),
+    return KitNavBar(
+      selectedIndex: selectedIndex,
+      onSelected: (index) {
+        if (index == selectedIndex) return;
+        context.go(_paths[index]);
+      },
+      items: [
+        const KitNavItem(NovaGlyph.house, 'Home'),
+        const KitNavItem(NovaGlyph.map, 'Map'),
+        KitNavItem(
+          NovaGlyph.bell,
+          'Alerts',
+          badge: emergency,
+          tooltip: emergency ? 'Alerts, emergency in progress' : null,
         ),
-        iconTheme: WidgetStateProperty.resolveWith(
-          (states) => IconThemeData(
-            size: 24,
-            color: states.contains(WidgetState.selected)
-                ? colors.textPrimary
-                : colors.textSecondary,
-          ),
-        ),
-      ),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: colors.border)),
-        ),
-        child: NavigationBar(
-          selectedIndex: selectedIndex,
-          onDestinationSelected: (index) {
-            if (index == selectedIndex) return;
-            context.go(_paths[index]);
-          },
-          destinations: [
-            for (final (icon, label) in items)
-              NavigationDestination(
-                icon: label == 'Alerts' && emergency
-                    ? Badge(
-                        backgroundColor: colors.critical,
-                        smallSize: 10,
-                        label: null,
-                        child: Icon(icon),
-                      )
-                    : Icon(icon),
-                label: label,
-                tooltip: label == 'Alerts' && emergency
-                    ? 'Alerts, emergency in progress'
-                    : label,
-              ),
-          ],
-        ),
-      ),
+        const KitNavItem(NovaGlyph.user, 'Profile'),
+      ],
     );
   }
 }

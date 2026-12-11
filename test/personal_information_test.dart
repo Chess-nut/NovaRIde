@@ -47,7 +47,7 @@ void main() {
     repository.emit(profile);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byIcon(Icons.person_outline).last);
+    await tester.tap(find.text('Profile').last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Personal information'));
     await tester.pumpAndSettle();

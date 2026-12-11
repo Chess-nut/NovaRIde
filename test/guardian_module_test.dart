@@ -10,6 +10,7 @@ import 'package:novaride/features/guardian/presentation/pages/guardian_connect_v
 import 'package:novaride/features/guardian/presentation/pages/guardian_home_page.dart';
 import 'package:novaride/features/rider/domain/entities/helmet_telemetry.dart';
 import 'package:novaride/features/rider/domain/entities/rider_alert.dart';
+import 'package:novaride/shared/widgets/nova_kit.dart' show kitShortDate;
 
 import 'support/fake_guardian_link_repository.dart';
 import 'support/fake_helmet_telemetry_repository.dart';
@@ -118,16 +119,17 @@ void main() {
     });
   });
 
-  group('a linked guardian\'s Home', () {
+  group('a linked guardian\'s Home (G1)', () {
     testWidgets('names the rider and shows them riding, live', (tester) async {
       await _pumpLinked(tester, telemetry: _live());
 
       expect(find.byType(GuardianHomePage), findsOneWidget);
       expect(find.text('Juan Dela Cruz'), findsOneWidget);
-      expect(find.text('Sibling · you\'re their guardian'), findsOneWidget);
-      expect(find.text('Riding now'), findsOneWidget);
-      expect(find.text('24'), findsOneWidget);
-      expect(find.text('Live'), findsOneWidget);
+      expect(find.text('You’re their guardian'), findsOneWidget);
+      expect(find.text('Riding · helmet connected'), findsOneWidget);
+      expect(find.textContaining('24 km/h'), findsOneWidget);
+      expect(find.text('Call Juan'), findsOneWidget);
+      expect(find.text('14.30416° N, 121.07812° E'), findsOneWidget);
     });
 
     testWidgets('says offline, with no speed, when the helmet went quiet',
@@ -142,40 +144,59 @@ void main() {
       await _pumpLinked(tester, telemetry: stale);
 
       expect(find.text('Helmet offline'), findsOneWidget);
-      expect(find.text('40'), findsNothing);
-      expect(find.text('Last known location'), findsOneWidget);
+      expect(find.textContaining('40 km/h'), findsNothing);
+      expect(find.textContaining('Last known'), findsOneWidget);
     });
 
-    testWidgets('counts the safety summary from real alerts', (tester) async {
+    testWidgets('counts this week\'s safety from real alerts', (tester) async {
       final now = DateTime.now();
+      final threeDaysAgo = now.subtract(const Duration(days: 3));
       await _pumpLinked(tester, telemetry: _live(), alerts: [
-        _alert('a1', 'alcoholWarning', RiderAlertStatus.resolved,
-            now.subtract(const Duration(days: 3))),
+        _alert('a1', 'alcoholWarning', RiderAlertStatus.resolved, threeDaysAgo),
         _alert('a2', 'crash', RiderAlertStatus.resolved,
             now.subtract(const Duration(days: 10))),
       ]);
 
-      await tester.ensureVisible(find.text('Safety summary'));
+      await tester.ensureVisible(find.text('Safety this week'));
       expect(find.text('Crashes'), findsOneWidget);
-      expect(find.text('3 days since the last alert'), findsOneWidget);
+      expect(find.text('Alcohol warnings'), findsOneWidget);
+      expect(find.text('1 · ${kitShortDate(threeDaysAgo)}'), findsOneWidget);
+      // The crash was ten days ago: not this week.
+      expect(find.text('None'), findsNWidgets(2));
       // No invented trip numbers.
       expect(find.textContaining('Trip'), findsNothing);
       expect(find.textContaining('Battery'), findsNothing);
     });
 
-    testWidgets('a crash still being worked takes over the screen',
+    testWidgets('a crash still being worked takes over the screen (G2)',
         (tester) async {
       await _pumpLinked(tester, telemetry: _live(), alerts: [
         _alert('c1', 'crash', RiderAlertStatus.open,
             DateTime.now().subtract(const Duration(minutes: 2))),
       ]);
 
-      expect(find.text('Crash detected'), findsWidgets);
-      expect(find.text('Waiting for responders'), findsOneWidget);
+      expect(find.text('Juan may have crashed'), findsOneWidget);
+      expect(find.textContaining('not called off in 15 s'), findsOneWidget);
+      expect(find.text('NovaRide dispatch alerted'), findsOneWidget);
+      expect(find.text('You were alerted'), findsOneWidget);
+      expect(find.text('Waiting'), findsOneWidget);
       expect(find.text('Call Juan'), findsOneWidget);
-      expect(find.text('Riding now'), findsNothing);
-      await tester.ensureVisible(find.text('What has happened'));
-      expect(find.text('Countdown ended'), findsOneWidget);
+      expect(find.text('Call 122'), findsOneWidget);
+      expect(find.text('Riding · helmet connected'), findsNothing);
+      // A takeover: no tabs to wander off to.
+      expect(find.text('Map'), findsNothing);
+    });
+
+    testWidgets('a crash inside its countdown says the rider can still answer',
+        (tester) async {
+      await _pumpLinked(tester, telemetry: _live(), alerts: [
+        _alert('c1', 'crash', RiderAlertStatus.pending,
+            DateTime.now().subtract(const Duration(seconds: 3))),
+      ]);
+
+      expect(find.textContaining('can still say they\'re OK'), findsOneWidget);
+      expect(find.text('Waiting for Juan to answer'), findsOneWidget);
+      expect(find.text('NovaRide dispatch alerted'), findsNothing);
     });
 
     testWidgets('notes when operations hasn\'t linked a helmet', (tester) async {

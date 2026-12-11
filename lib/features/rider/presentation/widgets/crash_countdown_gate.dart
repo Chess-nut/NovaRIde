@@ -6,13 +6,12 @@ import 'package:novaride/shared/models/models.dart' show kCrashCountdown;
 
 import '../../../../app/di.dart';
 import '../../../../core/errors/failure.dart';
-import '../../../../core/theme/app_colors.dart';
-import '../../../../core/theme/app_spacing.dart';
-import '../../../../core/theme/app_typography.dart';
 import '../../../../core/utils/app_logger.dart';
-import '../../../../core/widgets/nova_buttons.dart';
+import '../../../../shared/theme.dart';
+import '../../../../shared/widgets/nova_kit.dart';
 import '../../domain/entities/rider_alert.dart';
 import '../providers/rider_alerts_provider.dart';
+import 'sos_countdown.dart' show kSosHotline, sosCallerProvider;
 
 /// The false-positive countdown (FIRMWARE_CONTRACT.md §3.8).
 ///
@@ -33,6 +32,13 @@ import '../providers/rider_alerts_provider.dart';
 ///
 /// The countdown is timed against the phone's clock, which on a phone with
 /// network time is within a second of the server's.
+///
+/// **What the rider sees** is R3 in the v2 redesign: a full-screen 15 s
+/// ring, an 88 dp *I'm OK*, and *Get help now*. Get help now calls
+/// [kSosHotline] straight away; the crash alert itself still escalates on
+/// the server's clock, as it would have anyway. When the countdown runs
+/// out with no answer, the phone also calls [kSosHotline] if
+/// [kCallHotlineAfterCrash] is on — the redesign's "then calls 122".
 class CrashCountdownGate extends ConsumerStatefulWidget {
   const CrashCountdownGate({super.key, required this.child});
 
@@ -42,7 +48,25 @@ class CrashCountdownGate extends ConsumerStatefulWidget {
   ConsumerState<CrashCountdownGate> createState() => _CrashCountdownGateState();
 }
 
-enum _Phase { counting, cancelling, cancelled, escalated, takenUp, failed }
+enum _Phase {
+  counting,
+  cancelling,
+  cancelled,
+  escalated,
+  takenUp,
+  failed,
+
+  /// The rider tapped Get help now.
+  helpRequested,
+}
+
+/// Whether the phone calls [kSosHotline] when a crash countdown runs out
+/// unanswered while the app is open, as an SOS does.
+///
+/// The v2 redesign's crash screen promises it ("…then calls 122"); its
+/// design notes list it as a question for the team. One switch, so the
+/// team's answer is a one-line change.
+const bool kCallHotlineAfterCrash = true;
 
 /// How long after a cancelled alert's arrival the rules accept a late
 /// stand-down (isRiderStandDown).
@@ -63,6 +87,10 @@ class _CrashCountdownGateState extends ConsumerState<CrashCountdownGate> {
   /// The last alert this rider cancelled, for the late stand-down.
   RiderAlert? _lastCancelled;
   bool _standingDown = false;
+
+  /// Alerts the hotline has already been called for, so one crash never
+  /// rings it twice.
+  final _calledFor = <String>{};
 
   @override
   void initState() {
@@ -124,6 +152,7 @@ class _CrashCountdownGateState extends ConsumerState<CrashCountdownGate> {
     if (_phase != _Phase.counting || ends == null) return;
     if (!ends.isAfter(DateTime.now())) {
       _settle(_Phase.escalated);
+      if (kCallHotlineAfterCrash) _callHotline(once: true);
     } else {
       setState(() {});
     }
@@ -159,6 +188,32 @@ class _CrashCountdownGateState extends ConsumerState<CrashCountdownGate> {
       AppLogger.w('countdown: cancel of ${alert.id} timed out');
       _settle(_Phase.failed);
     }
+  }
+
+  /// Get help now: call the hotline at once. The alert escalates on the
+  /// server's clock regardless, so nothing else needs sending.
+  void _getHelp() {
+    if (_phase != _Phase.counting) return;
+    _settle(_Phase.helpRequested);
+    _callHotline(once: true);
+  }
+
+  void _callHotline({bool once = false}) {
+    final id = _active?.id;
+    if (once && id != null && !_calledFor.add(id)) return;
+    final call = ref.read(sosCallerProvider);
+    unawaited(
+      call(kSosHotline).catchError((Object e, StackTrace s) {
+        AppLogger.w('Calling $kSosHotline failed', error: e, stackTrace: s);
+        if (mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(
+              content: Text('Couldn\'t start the call. Dial $kSosHotline.'),
+            ),
+          );
+        }
+      }),
+    );
   }
 
   /// The helmet's emergency write can land after the cancel. If it does,
@@ -217,93 +272,190 @@ class _CrashCountdownGateState extends ConsumerState<CrashCountdownGate> {
   }
 
   Widget _buildOverlay(BuildContext context, RiderAlert alert) {
-    final colors = context.colors;
-    final text = context.text;
     final ends = alert.countdownEndsAt;
-    final remaining = ends == null
+    final total = kCrashCountdown.inMilliseconds;
+    final leftMs = ends == null
         ? 0
-        : (ends.difference(DateTime.now()).inMilliseconds / 1000).ceil().clamp(
-            0,
-            kCrashCountdown.inSeconds,
-          );
-
-    final (Color tone, String headline, String body) = switch (_phase) {
-      _Phase.counting || _Phase.cancelling => (
-        colors.critical,
-        'Crash detected',
-        'Are you OK? If you don\'t respond, the dispatcher is alerted when '
-            'the timer reaches zero.',
-      ),
-      _Phase.cancelled => (
-        colors.safe,
-        'Alert cancelled',
-        'Nobody has been dispatched. Ride safe.',
-      ),
-      _Phase.escalated => (
-        colors.critical,
-        'The dispatcher has been alerted',
-        'Help is being arranged. Keep your phone with you; they may call.',
-      ),
-      _Phase.takenUp => (
-        colors.critical,
-        'A dispatcher is responding',
-        'Help is being arranged. Keep your phone with you; they may call.',
-      ),
-      _Phase.failed => (
-        colors.warning,
-        'The alert could not be cancelled',
-        'It may have been too late, or the phone could not reach NovaRide. '
-            'The dispatcher has the alert and may call you.',
-      ),
-    };
-
+        : ends.difference(DateTime.now()).inMilliseconds.clamp(0, total);
+    final remaining = (leftMs / 1000).ceil();
     final counting = _phase == _Phase.counting || _phase == _Phase.cancelling;
+    final at = alert.timestamp;
+
+    final Widget body;
+    if (counting) {
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Center(
+            child: KitIconCircle(
+              glyph: NovaGlyph.triangleAlert,
+              color: NovaColors.red,
+              size: 64,
+              iconSize: 32,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Semantics(
+            header: true,
+            child: const Text(
+              'Crash detected',
+              textAlign: TextAlign.center,
+              style: KitText.headlineL,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            at == null
+                ? 'Your helmet felt a hard impact.'
+                : 'Your helmet felt a hard impact at ${kitClock(at)}.',
+            textAlign: TextAlign.center,
+            style: KitText.bodyL.copyWith(color: NovaColors.secondaryText),
+          ),
+          const SizedBox(height: 16),
+          Center(
+            child: KitCountdownRing(
+              seconds: remaining,
+              fraction: leftMs / total,
+              caption: 'seconds left',
+              numberKey: const ValueKey('countdown-seconds'),
+              semanticLabel: 'Crash detected. $remaining seconds left to '
+                  'say you are OK.',
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            kCallHotlineAfterCrash
+                ? 'If you don’t answer, NovaRide alerts dispatch and your '
+                      'guardians, then calls $kSosHotline.'
+                : 'If you don’t answer, NovaRide alerts dispatch and your '
+                      'guardians.',
+            textAlign: TextAlign.center,
+            style: KitText.bodyM,
+          ),
+          const SizedBox(height: 16),
+          const Spacer(),
+          KitButton(
+            kind: KitButtonKind.safe,
+            icon: NovaGlyph.check,
+            label: 'I’m OK',
+            height: 88,
+            busy: _phase == _Phase.cancelling,
+            onPressed: _cancel,
+          ),
+          const SizedBox(height: 16),
+          KitButton(
+            kind: KitButtonKind.emergencyOutline,
+            label: 'Get help now',
+            onPressed: _phase == _Phase.counting ? _getHelp : null,
+          ),
+        ],
+      );
+    } else {
+      final calling = kCallHotlineAfterCrash || _phase == _Phase.helpRequested;
+      final (KitTone tone, NovaGlyph glyph, String headline, String text) =
+          switch (_phase) {
+            _Phase.cancelled => (
+              KitTone.safe,
+              NovaGlyph.checkCircle,
+              'Alert cancelled',
+              'Nobody has been dispatched. Ride safe.',
+            ),
+            _Phase.helpRequested => (
+              KitTone.critical,
+              NovaGlyph.phone,
+              'Getting you help',
+              'Your phone is calling $kSosHotline. NovaRide dispatch and your '
+                  'guardians get your crash alert when the countdown ends.',
+            ),
+            _Phase.takenUp => (
+              KitTone.critical,
+              NovaGlyph.shield,
+              'A dispatcher is responding',
+              'Help is being arranged. Keep your phone with you; they may '
+                  'call.',
+            ),
+            _Phase.failed => (
+              KitTone.warning,
+              NovaGlyph.triangleAlert,
+              'The alert could not be cancelled',
+              'It may have been too late, or the phone could not reach '
+                  'NovaRide. The dispatcher has the alert and may call you.',
+            ),
+            _ => (
+              KitTone.critical,
+              NovaGlyph.alertCircle,
+              'The dispatcher has been alerted',
+              calling
+                  ? 'Your phone is calling $kSosHotline. Help is being '
+                        'arranged; keep your phone with you.'
+                  : 'Help is being arranged. Keep your phone with you; they '
+                        'may call.',
+            ),
+          };
+      final offerCall = _phase != _Phase.cancelled;
+
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Spacer(),
+          Center(
+            child: KitIconCircle(
+              glyph: glyph,
+              color: tone.color,
+              size: 64,
+              iconSize: 32,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              headline,
+              textAlign: TextAlign.center,
+              style: KitText.headlineL,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            text,
+            textAlign: TextAlign.center,
+            style: KitText.bodyL.copyWith(color: NovaColors.secondaryText),
+          ),
+          const SizedBox(height: 16),
+          const Spacer(),
+          if (offerCall) ...[
+            KitButton(
+              kind: KitButtonKind.emergencyOutline,
+              icon: NovaGlyph.phone,
+              label: calling || _calledFor.contains(alert.id)
+                  ? 'Call $kSosHotline again'
+                  : 'Call $kSosHotline',
+              onPressed: _callHotline,
+            ),
+            const SizedBox(height: 16),
+          ],
+          KitButton(
+            kind: KitButtonKind.secondary,
+            label: 'Close',
+            onPressed: _dismiss,
+          ),
+        ],
+      );
+    }
 
     return Material(
-      color: colors.surface,
+      color: NovaColors.background,
       child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.gutter),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Spacer(),
-              Icon(
-                counting ? Icons.car_crash_outlined : Icons.info_outline,
-                size: 56,
-                color: tone,
+        child: CustomScrollView(
+          slivers: [
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+                child: body,
               ),
-              const SizedBox(height: AppSpacing.lg),
-              Text(
-                headline,
-                textAlign: TextAlign.center,
-                style: text.h1.copyWith(color: tone),
-              ),
-              if (counting) ...[
-                const SizedBox(height: AppSpacing.xl),
-                Text(
-                  '$remaining',
-                  key: const ValueKey('countdown-seconds'),
-                  textAlign: TextAlign.center,
-                  style: text.display.copyWith(
-                    color: colors.textPrimary,
-                    fontSize: 96,
-                  ),
-                ),
-              ],
-              const SizedBox(height: AppSpacing.lg),
-              Text(body, textAlign: TextAlign.center, style: text.bodyMuted),
-              const Spacer(),
-              if (counting)
-                NovaPrimaryButton(
-                  label: 'I\'m OK — cancel alert',
-                  busy: _phase == _Phase.cancelling,
-                  onPressed: _cancel,
-                )
-              else
-                NovaPrimaryButton(label: 'Close', onPressed: _dismiss),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

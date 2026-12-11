@@ -27,6 +27,10 @@ class HelmetEventTile extends StatelessWidget {
   /// with no rider paired, or a read-only role.
   final String? disabledReason;
 
+  /// "Dismiss" — hide it on this console, with a reason. Null hides the
+  /// button.
+  final VoidCallback? onDismiss;
+
   /// Single-line form for the dashboard's narrow feed.
   final bool compact;
 
@@ -35,6 +39,7 @@ class HelmetEventTile extends StatelessWidget {
     required this.event,
     this.onOpen,
     this.disabledReason,
+    this.onDismiss,
     this.compact = false,
   });
 
@@ -138,28 +143,53 @@ class HelmetEventTile extends StatelessWidget {
               ),
             ),
           ],
-          if (onOpen != null || disabledReason != null) ...[
+          if (onOpen != null ||
+              disabledReason != null ||
+              onDismiss != null) ...[
             const SizedBox(height: 8),
-            if (onOpen != null)
-              OutlinedButton.icon(
-                onPressed: onOpen,
-                icon: const Icon(Icons.add_alert_outlined, size: 15),
-                label: const Text('Open as alert'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: NovaColors.amber,
-                  side: BorderSide(
-                    color: NovaColors.amber.withValues(alpha: 0.6),
+            if (onOpen != null || onDismiss != null)
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (onOpen != null)
+                    OutlinedButton.icon(
+                      onPressed: onOpen,
+                      icon: const Icon(Icons.add_alert_outlined, size: 15),
+                      label: const Text('Open as alert'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: NovaColors.amber,
+                        side: BorderSide(
+                          color: NovaColors.amber.withValues(alpha: 0.6),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  if (onDismiss != null)
+                    TextButton.icon(
+                      onPressed: onDismiss,
+                      icon: const Icon(
+                        Icons.do_not_disturb_on_outlined,
+                        size: 15,
+                      ),
+                      label: const Text('Dismiss'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: NovaColors.secondaryText,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                ],
+              ),
+            if (onOpen == null && disabledReason != null)
+              Padding(
+                padding: EdgeInsets.only(top: onDismiss != null ? 6 : 0),
+                child: Text(
+                  disabledReason!,
+                  style: const TextStyle(
+                    color: NovaColors.secondaryText,
+                    fontSize: 11,
+                    fontStyle: FontStyle.italic,
                   ),
-                  visualDensity: VisualDensity.compact,
-                ),
-              )
-            else
-              Text(
-                disabledReason!,
-                style: const TextStyle(
-                  color: NovaColors.secondaryText,
-                  fontSize: 11,
-                  fontStyle: FontStyle.italic,
                 ),
               ),
           ],

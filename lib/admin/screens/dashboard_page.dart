@@ -8,6 +8,7 @@ import 'package:novaride/admin/widgets/dashboard/alerts_by_area_bar_panel.dart';
 import 'package:novaride/admin/widgets/dashboard/fleet_status_donut_panel.dart';
 import 'package:novaride/admin/widgets/dashboard/live_fleet_map_panel.dart';
 import 'package:novaride/admin/widgets/dashboard/recent_alerts_feed_panel.dart';
+import 'package:novaride/shared/models/models.dart';
 
 /// Fleet overview — the centrepiece of the operations console.
 ///
@@ -146,7 +147,11 @@ class DashboardPage extends StatelessWidget {
   );
 
   Widget _feedPanel(FleetController fleet) => RecentAlertsFeedPanel(
-    alerts: fleet.alerts,
+    // A crash its rider cancelled is over; Reports still lists it.
+    alerts: [
+      for (final a in fleet.alerts)
+        if (a.status != AlertStatus.cancelled) a,
+    ],
     helmetEvents: fleet.helmetEvents,
   );
 

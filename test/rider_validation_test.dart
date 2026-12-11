@@ -24,15 +24,52 @@ void main() {
   group('helmet ID format', () {
     final riders = MockData.riders;
 
-    test('accepts NR-H1-### only', () {
+    test('accepts NR-H1-### and tracker-###, in any case', () {
+      for (final good in [
+        'NR-H1-011',
+        'nr-h1-011',
+        'tracker-001',
+        'TRACKER-001',
+        '  tracker-002  ',
+      ]) {
+        expect(
+          RiderValidation.validateHelmetId(good, existing: riders),
+          isNull,
+          reason: '"$good" should have been accepted',
+        );
+      }
+    });
+
+    test('stores each format in the case its device writes', () {
+      // NR-H1 serials are upper case; the bench helmet keys RTDB as
+      // `tracker-001`, and isRiderSos() compares case-sensitively.
+      expect(RiderValidation.canonicalHelmetId('nr-h1-011'), 'NR-H1-011');
+      expect(RiderValidation.canonicalHelmetId(' TRACKER-001 '), 'tracker-001');
+      expect(RiderValidation.canonicalHelmetId('Tracker-007'), 'tracker-007');
+    });
+
+    test('names both formats in the error', () {
       expect(
-        RiderValidation.validateHelmetId('NR-H1-011', existing: riders),
-        isNull,
+        RiderValidation.validateHelmetId('helmet-1', existing: riders),
+        'Helmet ID must look like NR-H1-001 or tracker-001',
       );
-      // Lower case is normalized before the pattern check.
+    });
+
+    test('a tracker ID clashes regardless of case', () {
+      final roster = [
+        Rider(
+          id: 'R-001',
+          fullName: 'Ana Cruz',
+          helmetId: 'tracker-001',
+          phone: '+63 917 000 0001',
+          status: RiderStatus.idle,
+          isActive: true,
+          registeredAt: DateTime(2026, 1, 1),
+        ),
+      ];
       expect(
-        RiderValidation.validateHelmetId('nr-h1-011', existing: riders),
-        isNull,
+        RiderValidation.validateHelmetId('TRACKER-001', existing: roster),
+        'Helmet tracker-001 is already assigned',
       );
     });
 
@@ -45,6 +82,9 @@ void main() {
         'NRH1011', // no separators
         'NR-H1-ABC', // not digits
         'NR-H1-011X', // trailing junk
+        'tracker-1', // too few digits
+        'tracker001', // no separator
+        'tracker-001-b', // trailing junk
       ]) {
         expect(
           RiderValidation.validateHelmetId(bad, existing: riders),
@@ -54,9 +94,11 @@ void main() {
       }
     });
 
-    test('matches the documented pattern directly', () {
-      expect(RiderValidation.helmetIdPattern.hasMatch('NR-H1-001'), isTrue);
-      expect(RiderValidation.helmetIdPattern.hasMatch('NR-H1-01'), isFalse);
+    test('matches the documented formats directly', () {
+      expect(RiderValidation.isHelmetId('NR-H1-001'), isTrue);
+      expect(RiderValidation.isHelmetId('tracker-001'), isTrue);
+      expect(RiderValidation.isHelmetId('NR-H1-01'), isFalse);
+      expect(RiderValidation.isHelmetId('tracker-01'), isFalse);
     });
   });
 

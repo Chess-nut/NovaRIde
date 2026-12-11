@@ -706,7 +706,7 @@ class FleetMapViewState extends State<FleetMapView>
       title: alert.type.label,
       titleColor: AlertFeedTile.colorFor(alert.type),
       subtitle: '${alert.riderName} · ${alert.riderId}',
-      badge: StatusPill.alert(alert.status),
+      badge: AlertStatusPill(alert),
       rows: [
         (
           'Raised',

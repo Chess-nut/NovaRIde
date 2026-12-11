@@ -209,6 +209,7 @@ class MockData {
       address: 'E. Rodriguez Sr. Ave',
       timestamp: _now.subtract(const Duration(minutes: 2)),
       status: AlertStatus.open,
+      source: AlertSource.helmet,
     ),
     AlertEvent(
       id: 'A-100',
@@ -220,6 +221,7 @@ class MockData {
       address: 'EDSA, Makati',
       timestamp: _now.subtract(const Duration(minutes: 17)),
       status: AlertStatus.acknowledged,
+      source: AlertSource.helmet,
     ),
     AlertEvent(
       id: 'A-099',
@@ -231,6 +233,7 @@ class MockData {
       address: 'Katipunan Ave, QC',
       timestamp: _now.subtract(const Duration(minutes: 44)),
       status: AlertStatus.open,
+      source: AlertSource.helmet,
     ),
     AlertEvent(
       id: 'A-098',
@@ -242,6 +245,9 @@ class MockData {
       address: 'España Blvd, Sampaloc',
       timestamp: _now.subtract(const Duration(hours: 2, minutes: 6)),
       status: AlertStatus.dispatched,
+      source: AlertSource.riderApp,
+      // The helmet's last fix, 3 min before she pressed SOS.
+      locationFixAt: _now.subtract(const Duration(hours: 2, minutes: 9)),
     ),
     AlertEvent(
       id: 'A-097',
@@ -253,6 +259,7 @@ class MockData {
       address: 'Mindanao Ave, Novaliches',
       timestamp: _now.subtract(const Duration(hours: 5, minutes: 31)),
       status: AlertStatus.resolved,
+      source: AlertSource.helmet,
     ),
   ];
 

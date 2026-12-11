@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
+import 'package:novaride/admin/data/browser_storage.dart';
 import 'package:novaride/admin/data/fleet_geography.dart';
 import 'package:novaride/admin/data/fleet_repository.dart';
 import 'package:novaride/admin/data/rtdb_fleet_merge.dart'
@@ -68,7 +69,9 @@ extension AlertPriorityLabel on AlertPriority {
 /// is an overlay on the store's list, never a mutation of it, so the
 /// stream stays the source of truth and a rejected write leaves no trace.
 class FleetController extends ChangeNotifier {
-  FleetController(this._repository) {
+  /// [clock] is "now" for the effective status; tests pass a fake one.
+  FleetController(this._repository, {DateTime Function()? clock})
+    : _clock = clock ?? DateTime.now {
     _ridersSub = _repository.watchRiders().listen(
       _onRiders,
       onError: (Object e) => debugPrint('FleetController riders: $e'),
@@ -109,6 +112,53 @@ class FleetController extends ChangeNotifier {
     }
   }
 
+  final DateTime Function() _clock;
+
+  /// How often the effective status is re-judged with no new data.
+  ///
+  /// A helmet that stops writing sends nothing to say so, and the 15-minute
+  /// helmet-crash window ends on the clock, not on an event. The Firestore
+  /// repository republishes its RTDB view every 30 s, but only once RTDB
+  /// has answered; this keeps the guarantee here, for every source: a
+  /// helmet silent past [helmetOfflineAfter] shows Offline within one more
+  /// beat (≈2.5 min in all).
+  static const statusRecheck = Duration(seconds: 30);
+
+  /// Runs only while something listens: a screen showing statuses is what
+  /// needs re-judging, and with nobody listening a beat would notify no one.
+  Timer? _statusRecheckTimer;
+
+  @override
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    _statusRecheckTimer ??= Timer.periodic(statusRecheck, (_) => _recheck());
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      _statusRecheckTimer?.cancel();
+      _statusRecheckTimer = null;
+    }
+  }
+
+  /// Each rider's status at the last recheck, so a beat that changes
+  /// nothing rebuilds nothing.
+  Map<String, RiderStatus> _lastStatuses = const {};
+
+  void _recheck() {
+    final now = _clock();
+    final statuses = {
+      for (final r in _riders) r.id: effectiveStatusOf(r, now: now),
+    };
+    final changed =
+        statuses.length != _lastStatuses.length ||
+        statuses.entries.any((e) => _lastStatuses[e.key] != e.value);
+    _lastStatuses = statuses;
+    if (changed) notifyListeners();
+  }
+
   /// Breadcrumb depth per rider: the ten `trackingLogs` and ten `gpsLogs`
   /// entries the repository seeds from, plus fixes seen live. Twenty at the
   /// simulation's 3 s cadence is about a minute; on the 5-minute firmware
@@ -126,7 +176,13 @@ class FleetController extends ChangeNotifier {
 
   /// A Firestore alert this close in time to a helmet event, for the same
   /// helmet or rider and of the same type, already covers it.
-  static const _sameIncidentWindow = Duration(minutes: 5);
+  static const sameIncidentWindow = Duration(minutes: 5);
+
+  /// How long an unconfirmed helmet crash event keeps its rider at
+  /// Emergency ([hasFreshHelmetCrash]). Long enough to outlast the
+  /// firmware's rider check and an operator's first look; short enough that
+  /// a crash nobody acted on does not pin the rider red all shift.
+  static const helmetCrashEmergencyFor = Duration(minutes: 15);
 
   final FleetRepository _repository;
 
@@ -279,24 +335,28 @@ class FleetController extends ChangeNotifier {
   ///
   /// In order:
   /// * a deactivated rider is **offline**;
-  /// * an active crash or SOS alert, or the helmet's own `safetyEvent`
-  ///   reading "Crash alert…", is **emergency** — even from a helmet that
-  ///   has since gone quiet, which is exactly when it matters;
+  /// * an active crash or SOS alert, the helmet's own `safetyEvent`
+  ///   reading "Crash alert…", or an unconfirmed helmet crash event under
+  ///   [helmetCrashEmergencyFor] old ([hasFreshHelmetCrash]) is
+  ///   **emergency** — even from a helmet that has since gone quiet, which
+  ///   is exactly when it matters;
   /// * no helmet paired, no reading, nothing heard for
   ///   [helmetOfflineAfter], or `online == false` is **offline**;
   /// * a current fix at [ridingMinSpeedKmh] or more is **riding**;
   /// * anything else is **idle**.
   RiderStatus effectiveStatusOf(Rider rider, {DateTime? now}) {
     if (!rider.isActive) return RiderStatus.offline;
+    final at = now ?? _clock();
     final hasActiveCritical = _alerts.any(
       (a) => a.riderId == rider.id && a.type.isCritical && a.status.isActive,
     );
     final t = telemetryFor(rider.id);
-    if (hasActiveCritical || (t?.reportsCrash ?? false)) {
+    if (hasActiveCritical ||
+        (t?.reportsCrash ?? false) ||
+        hasFreshHelmetCrash(rider, now: at)) {
       return RiderStatus.emergency;
     }
     if (rider.helmetId.trim().isEmpty || t == null) return RiderStatus.offline;
-    final at = now ?? DateTime.now();
     final heard = t.heardAt;
     if (heard == null ||
         at.difference(heard) > helmetOfflineAfter ||
@@ -332,10 +392,67 @@ class FleetController extends ChangeNotifier {
   /// Firestore alert of the same type for the same helmet or rider lands
   /// within five minutes of it (the `USE_FIRESTORE 1` firmware raises its
   /// own).
+  ///
+  /// An event an operator dismissed on this console ([dismissHelmetEvent])
+  /// is left out too.
   List<HelmetEvent> get helmetEvents => [
     for (final e in _sourceHelmetEvents)
-      if (!_coveredByAlert(e)) _withRosterName(e),
+      if (!_dismissed.containsKey(e.id) && !_coveredByAlert(e))
+        _withRosterName(e),
   ];
+
+  /// The rider's helmet reported a crash under [helmetCrashEmergencyFor]
+  /// ago that nobody has opened as an alert or dismissed.
+  ///
+  /// Why it exists: after a crash upload the firmware moves `safetyEvent`
+  /// on to "Rider check alert…", so [HelmetTelemetry.reportsCrash] goes
+  /// false while the crash is still unanswered. The crash survives as a
+  /// helmet event (the `gpsLogs` upload), and this keeps the rider at
+  /// Emergency from it. An event stamped in the future (clock skew) counts
+  /// as fresh.
+  bool hasFreshHelmetCrash(Rider rider, {DateTime? now}) {
+    final at = now ?? _clock();
+    final helmet = rider.helmetId.trim().toUpperCase();
+    for (final e in helmetEvents) {
+      if (!e.kind.isCrash) continue;
+      final mine =
+          e.riderId == rider.id ||
+          (helmet.isNotEmpty && e.deviceId.toUpperCase() == helmet);
+      if (mine && at.difference(e.at) < helmetCrashEmergencyFor) return true;
+    }
+    return false;
+  }
+
+  /// Dismissals made on this console, by helmet event id. Loaded from the
+  /// browser once; see [DismissedHelmetEvents].
+  final Map<String, HelmetEventDismissal> _dismissed =
+      DismissedHelmetEvents.load();
+
+  /// Why [eventId] was dismissed on this console, or null.
+  HelmetEventDismissal? dismissalOf(String eventId) => _dismissed[eventId];
+
+  /// Hides a helmet event on this console and stops it holding its rider at
+  /// Emergency. Local only: kept in this browser's storage, recorded
+  /// nowhere else, invisible to other consoles. [reason] is required — a
+  /// blank one throws [ArgumentError] — and only its first line is kept.
+  void dismissHelmetEvent(
+    HelmetEvent event, {
+    required String reason,
+    required String actor,
+    DateTime? now,
+  }) {
+    final line = reason.trim().split('\n').first.trim();
+    if (line.isEmpty) {
+      throw ArgumentError.value(reason, 'reason', 'A reason is required');
+    }
+    _dismissed[event.id] = HelmetEventDismissal(
+      reason: line,
+      actorName: actor,
+      at: now ?? DateTime.now(),
+    );
+    DismissedHelmetEvents.save(_dismissed);
+    notifyListeners();
+  }
 
   HelmetEvent _withRosterName(HelmetEvent e) {
     if (e.riderName != null || e.riderId == null) return e;
@@ -351,7 +468,7 @@ class FleetController extends ChangeNotifier {
           (e.riderId != null && a.riderId == e.riderId);
       if (sameHelmet &&
           a.type == e.kind.alertType &&
-          a.timestamp.difference(e.at).abs() <= _sameIncidentWindow) {
+          a.timestamp.difference(e.at).abs() <= sameIncidentWindow) {
         return true;
       }
     }
@@ -542,12 +659,8 @@ class FleetController extends ChangeNotifier {
               '$kOutsideCoverage';
   }
 
-  static String _ageBefore(Duration d) {
-    if (d.inSeconds < 60) return '${d.inSeconds} s before the alert';
-    if (d.inMinutes < 60) return '${d.inMinutes} min before the alert';
-    if (d.inHours < 48) return '${d.inHours} h before the alert';
-    return '${d.inDays} d before the alert';
-  }
+  static String _ageBefore(Duration d) =>
+      '${formatAgeBefore(d)} before the alert';
 
   /// Appends a live fix to the rider's session breadcrumb when it differs
   /// from the last one, dropping the oldest once the cap is reached so a
@@ -927,6 +1040,7 @@ class FleetController extends ChangeNotifier {
   @override
   void dispose() {
     _countdownTimer?.cancel();
+    _statusRecheckTimer?.cancel();
     _ridersSub?.cancel();
     _telemetrySub?.cancel();
     _alertsSub?.cancel();

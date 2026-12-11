@@ -19,6 +19,59 @@ enum AlertStatus {
   cancelled,
 }
 
+/// Who put an alert on the board, from `source` on the alert document.
+///
+/// * [helmet]: the helmet service wrote it directly.
+/// * [riderApp]: the rider pressed SOS in the app (`rider-app`).
+/// * [console]: an operator opened it from a helmet event (`helmet-rtdb`),
+///   or created it in the console.
+/// * [unknown]: no `source`, or one this console does not recognise — the
+///   seeded history, and anything written before the field existed.
+enum AlertSource {
+  helmet,
+  riderApp,
+  console,
+  unknown;
+
+  /// Maps the stored string. Spellings are compared without case, spaces,
+  /// dashes or underscores, as the alert `type` is.
+  static AlertSource parse(String? raw) {
+    switch (raw?.toLowerCase().replaceAll(RegExp(r'[\s_-]'), '')) {
+      case 'helmet':
+      case 'helmetservice':
+      case 'firmware':
+        return AlertSource.helmet;
+      case 'riderapp':
+        return AlertSource.riderApp;
+      case 'helmetrtdb': // openHelmetEventAsAlert — an operator opened it
+      case 'console':
+      case 'operator':
+        return AlertSource.console;
+      default:
+        return AlertSource.unknown;
+    }
+  }
+
+  String get label => switch (this) {
+    AlertSource.helmet => 'Helmet',
+    AlertSource.riderApp => 'Rider app SOS',
+    AlertSource.console => 'Opened by operator',
+    AlertSource.unknown => 'Source not recorded',
+  };
+}
+
+/// A position taken more than this long before its alert is flagged in
+/// amber: the rider may be far from the pin.
+const Duration kStalePositionAfter = Duration(minutes: 10);
+
+/// "40 s", "3 min", "2 h", "3 d" — how long before something an event was.
+String formatAgeBefore(Duration d) {
+  if (d.inSeconds < 60) return '${d.inSeconds} s';
+  if (d.inMinutes < 60) return '${d.inMinutes} min';
+  if (d.inHours < 48) return '${d.inHours} h';
+  return '${d.inDays} d';
+}
+
 /// How long a rider has to cancel a pending crash, from its server
 /// timestamp. The rules enforce the same 15 s (firestore.rules,
 /// countdownOpen); after it the alert is open whatever the app does.
@@ -409,6 +462,12 @@ extension HelmetEventKindLabel on HelmetEventKind {
     HelmetEventKind.emergencyUpload => 'Helmet emergency upload',
   };
 
+  /// The helmet says it crashed: its crash state, or the emergency upload
+  /// that carries the crash once the state machine has moved on to the
+  /// rider check. A rider check alone is a suspicion and is not.
+  bool get isCrash =>
+      this == HelmetEventKind.crash || this == HelmetEventKind.emergencyUpload;
+
   /// The alert type it would become if opened.
   AlertType get alertType => switch (this) {
     HelmetEventKind.crash => AlertType.crash,
@@ -530,6 +589,15 @@ class AlertEvent {
   /// Append-only audit trail, oldest first. Empty for an untouched alert.
   final List<AlertAction> history;
 
+  /// Who put the alert on the board (`source` on the document).
+  final AlertSource source;
+
+  /// When the position in [lat]/[lng] was taken, if the writer said. The
+  /// rider-app SOS sends the helmet's last fix with this stamp, so the
+  /// position can be minutes older than the alert. Null when the writer
+  /// did not say, which for a helmet alert means "taken with the alert".
+  final DateTime? locationFixAt;
+
   const AlertEvent({
     required this.id,
     required this.riderId,
@@ -543,9 +611,37 @@ class AlertEvent {
     this.deviceId,
     this.lastKnownFix,
     this.history = const [],
+    this.source = AlertSource.unknown,
+    this.locationFixAt,
   });
 
   bool get hasPosition => lat != null && lng != null;
+
+  /// How long before the alert its position was taken: null unless the
+  /// alert has a position and said when it was taken ([locationFixAt]).
+  /// Never negative. A fix stamped after the alert (clock skew) is age 0.
+  Duration? get positionAge {
+    final fixAt = locationFixAt;
+    if (!hasPosition || fixAt == null) return null;
+    final age = timestamp.difference(fixAt);
+    return age.isNegative ? Duration.zero : age;
+  }
+
+  /// [positionAge] is over [kStalePositionAfter]: the rider may have moved
+  /// a long way from the pin.
+  bool get positionIsStale {
+    final age = positionAge;
+    return age != null && age > kStalePositionAfter;
+  }
+
+  /// "Helmet position from 3 min before the SOS", or null when the alert
+  /// did not say when its position was taken.
+  String? get positionAgeLabel {
+    final age = positionAge;
+    if (age == null) return null;
+    final what = type == AlertType.sos ? 'the SOS' : 'the alert';
+    return 'Helmet position from ${formatAgeBefore(age)} before $what';
+  }
 
   AlertEvent copyWith({
     String? id,
@@ -560,6 +656,8 @@ class AlertEvent {
     String? deviceId,
     HelmetFix? lastKnownFix,
     List<AlertAction>? history,
+    AlertSource? source,
+    DateTime? locationFixAt,
   }) => AlertEvent(
     id: id ?? this.id,
     riderId: riderId ?? this.riderId,
@@ -573,6 +671,8 @@ class AlertEvent {
     deviceId: deviceId ?? this.deviceId,
     lastKnownFix: lastKnownFix ?? this.lastKnownFix,
     history: history ?? this.history,
+    source: source ?? this.source,
+    locationFixAt: locationFixAt ?? this.locationFixAt,
   );
 
   /// When the alert first reached [status], or null if it never did.

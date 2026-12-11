@@ -290,6 +290,7 @@ class MockFleetRepository implements FleetRepository, HelmetFeed {
           deviceId: event.deviceId,
           timestamp: DateTime.now(),
           status: AlertStatus.open,
+          source: AlertSource.console,
         ),
       );
       if (_alerts.length > maxAlerts) _alerts.removeLast();
@@ -343,8 +344,9 @@ class MockFleetRepository implements FleetRepository, HelmetFeed {
   }
 
   /// One "Unconfirmed — from helmet" event for a helmet that is reporting,
-  /// as the RTDB firmware would raise it: a rider check or an alcohol
-  /// threshold crossing. Exposed for tests, like [debugEmitAlert].
+  /// as the RTDB firmware would raise it: a rider check, an alcohol
+  /// threshold crossing or a crash upload. Exposed for tests, like
+  /// [debugEmitAlert].
   @visibleForTesting
   void debugEmitHelmetEvent() => _emitHelmetEvent();
 
@@ -359,17 +361,26 @@ class MockFleetRepository implements FleetRepository, HelmetFeed {
     if (candidates.isEmpty) return;
     final t = candidates[_rng.nextInt(candidates.length)];
     final now = DateTime.now();
-    final alcohol = _rng.nextBool();
+    // A third each: alcohol, rider check, and the crash upload that keeps
+    // a rider at Emergency until it is opened or dismissed.
+    final kind = const [
+      HelmetEventKind.alcohol,
+      HelmetEventKind.riderCheck,
+      HelmetEventKind.emergencyUpload,
+    ][_rng.nextInt(3)];
     _helmetEvents.insert(
       0,
       HelmetEvent(
         id: '${t.deviceId}_${now.millisecondsSinceEpoch}',
         deviceId: t.deviceId!,
-        kind: alcohol ? HelmetEventKind.alcohol : HelmetEventKind.riderCheck,
+        kind: kind,
         at: now,
-        detail: alcohol
-            ? 'Alcohol threshold exceeded · raw 934 · threshold 900'
-            : 'Rider check alert: posture unchanged',
+        detail: switch (kind) {
+          HelmetEventKind.alcohol =>
+            'Alcohol threshold exceeded · raw 934 · threshold 900',
+          HelmetEventKind.emergencyUpload => 'crash: tilt 78° held 12 s',
+          _ => 'Rider check alert: posture unchanged',
+        },
         riderId: t.riderId,
         riderName: _riderFor(t.riderId!)?.fullName,
         lat: t.lat,
@@ -408,6 +419,11 @@ class MockFleetRepository implements FleetRepository, HelmetFeed {
     final rider = _alertCandidate();
 
     if (rider != null) {
+      final now = DateTime.now();
+      // An SOS comes from the rider app, carrying the helmet's last fix and
+      // when it was taken: up to 15 min old, so both the plain and the
+      // amber "stale position" labels turn up in the simulation.
+      final fromApp = type == AlertType.sos;
       _alerts.insert(
         0,
         AlertEvent(
@@ -418,8 +434,13 @@ class MockFleetRepository implements FleetRepository, HelmetFeed {
           lat: district.lat + _signed(0.006),
           lng: district.lng + _signed(0.006),
           address: district.address,
-          timestamp: DateTime.now(),
+          timestamp: now,
           status: AlertStatus.open,
+          deviceId: rider.helmetId,
+          source: fromApp ? AlertSource.riderApp : AlertSource.helmet,
+          locationFixAt: fromApp
+              ? now.subtract(Duration(seconds: 20 + _rng.nextInt(15 * 60)))
+              : null,
         ),
       );
       if (_alerts.length > maxAlerts) _alerts.removeLast();

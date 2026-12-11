@@ -198,7 +198,10 @@ void main() {
 
     expect(find.text('0.0 km/h'), findsNothing);
     expect(find.text('0%'), findsNothing);
-    expect(find.text('—'), findsNWidgets(2));
+    // Speed is a dash; a reporting helmet that sends no battery level (the
+    // RTDB firmware) says "Not reported".
+    expect(find.text('—'), findsOneWidget);
+    expect(find.text('Not reported'), findsOneWidget);
     expect(find.text('Not measured'), findsOneWidget);
   });
 

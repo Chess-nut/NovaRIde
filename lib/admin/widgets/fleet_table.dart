@@ -195,7 +195,13 @@ class FleetTable extends StatelessWidget {
       Expanded(
         flex: _columns[4].flex,
         child: _cell(
-          t?.batteryLabel ?? TelemetryReadout.missing,
+          // No reading at all is a dash; a helmet that reports but sends no
+          // battery level (the RTDB firmware) says so.
+          t == null
+              ? TelemetryReadout.missing
+              : battery == null
+              ? 'Not reported'
+              : t.batteryLabel,
           color: battery == null
               ? NovaColors.secondaryText
               : (t!.batteryLow ? NovaColors.amber : NovaColors.primaryText),

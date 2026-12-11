@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:novaride/admin/console_format.dart';
 import 'package:novaride/admin/data/fleet_repository.dart';
 import 'package:novaride/admin/state/admin_session.dart';
+import 'package:novaride/admin/state/alert_incidents.dart';
 import 'package:novaride/admin/state/fleet_scope.dart';
 import 'package:novaride/admin/state/fleet_controller.dart';
 import 'package:novaride/admin/widgets/alert_feed_tile.dart';
+import 'package:novaride/admin/widgets/alert_source_tag.dart';
 import 'package:novaride/admin/widgets/filter_controls.dart';
 import 'package:novaride/admin/widgets/helmet_event_tile.dart';
 import 'package:novaride/admin/widgets/kpi_card.dart';
@@ -126,14 +128,24 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
     return ListenableBuilder(
       listenable: fleet,
       builder: (context, _) {
-        final visible = _applyFilters(fleet);
+        // Repeated SOS presses from one rider are one row (groupIncidents).
+        final visible = groupIncidents(
+          _applyFilters(fleet),
+          window: FleetController.sameIncidentWindow,
+        );
         _visibleEvents = _filterHelmetEvents(fleet);
 
         // The selection survives the simulation ageing an alert off the
         // board, so resolve the id every build instead of holding the object.
-        final selected = _selectedId == null
+        // Grouped over every alert, not just the filtered ones, so the
+        // panel lists all of an incident's presses whatever the filters.
+        final selectedId = _selectedId;
+        final selected = selectedId == null
             ? null
-            : fleet.alerts.where((a) => a.id == _selectedId).firstOrNull;
+            : groupIncidents(
+                fleet.alerts,
+                window: FleetController.sameIncidentWindow,
+              ).where((i) => i.contains(selectedId)).firstOrNull;
 
         return LayoutBuilder(
           builder: (context, constraints) {
@@ -163,8 +175,8 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
 
   Widget _buildWide(
     FleetController fleet,
-    List<AlertEvent> visible,
-    AlertEvent? selected,
+    List<AlertIncident> visible,
+    AlertIncident? selected,
     double width,
   ) {
     return Column(
@@ -185,7 +197,7 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
                   width: 380,
                   child: SingleChildScrollView(
                     child: _AlertDetailPanel(
-                      alert: selected,
+                      incident: selected,
                       fleet: fleet,
                       role: AdminSessionScope.of(context).role,
                       onClose: () => setState(() => _selectedId = null),
@@ -205,8 +217,8 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
 
   Widget _buildStacked(
     FleetController fleet,
-    List<AlertEvent> visible,
-    AlertEvent? selected,
+    List<AlertIncident> visible,
+    AlertIncident? selected,
     double width,
   ) {
     return SingleChildScrollView(
@@ -219,7 +231,7 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
           const SizedBox(height: 12),
           if (selected != null) ...[
             _AlertDetailPanel(
-              alert: selected,
+              incident: selected,
               fleet: fleet,
               role: AdminSessionScope.of(context).role,
               onClose: () => setState(() => _selectedId = null),
@@ -470,7 +482,10 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
 
   // -------------------------------------------------------------- alert list
 
-  Widget _buildListCard(List<AlertEvent> visible, {required bool scrollable}) {
+  Widget _buildListCard(
+    List<AlertIncident> visible, {
+    required bool scrollable,
+  }) {
     final header = Row(
       children: [
         const Text(
@@ -495,7 +510,7 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
     final rows = <Widget Function()>[
       if (events.isNotEmpty) () => _eventsHeader(events.length),
       for (final e in events) () => _eventTileFor(e),
-      for (final alert in visible) () => _tileFor(alert),
+      for (final incident in visible) () => _tileFor(incident),
     ];
 
     final Widget body;
@@ -530,13 +545,16 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
     );
   }
 
-  Widget _tileFor(AlertEvent alert) => AlertFeedTile(
-    key: ValueKey(alert.id),
-    alert: alert,
-    selected: alert.id == _selectedId,
-    onTap: () =>
-        setState(() => _selectedId = _selectedId == alert.id ? null : alert.id),
-  );
+  Widget _tileFor(AlertIncident incident) {
+    final selected = _selectedId != null && incident.contains(_selectedId!);
+    return AlertFeedTile(
+      key: ValueKey(incident.id),
+      alert: incident.display,
+      count: incident.count,
+      selected: selected,
+      onTap: () => setState(() => _selectedId = selected ? null : incident.id),
+    );
+  }
 
   Widget _eventsHeader(int count) => Padding(
     padding: const EdgeInsets.only(bottom: 8),
@@ -572,6 +590,27 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
       event: event,
       onOpen: reason == null ? () => _openHelmetEvent(fleet, event) : null,
       disabledReason: reason,
+      // Anyone who may act on alerts may dismiss, paired rider or not.
+      onDismiss: role.canActOnAlerts
+          ? () => _dismissHelmetEvent(fleet, event)
+          : null,
+    );
+  }
+
+  /// Asks for the one-line reason, then hides the event on this console.
+  Future<void> _dismissHelmetEvent(
+    FleetController fleet,
+    HelmetEvent event,
+  ) async {
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (_) => _DismissEventDialog(event: event),
+    );
+    if (reason == null || !mounted) return;
+    fleet.dismissHelmetEvent(
+      event,
+      reason: reason,
+      actor: AdminSessionScope.of(context).name,
     );
   }
 
@@ -608,6 +647,13 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
 
   List<AlertEvent> _applyFilters(FleetController fleet) {
     final matches = fleet.alerts.where((alert) {
+      // A crash its rider cancelled is over: off the board unless the
+      // operator asks for it with the "Cancelled by rider" chip. Reports
+      // still lists it.
+      if (alert.status == AlertStatus.cancelled &&
+          !_statusFilter.contains(AlertStatus.cancelled)) {
+        return false;
+      }
       if (_statusFilter.isNotEmpty && !_statusFilter.contains(alert.status)) {
         return false;
       }
@@ -680,39 +726,60 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
     );
   }
 
-  void _acknowledge(FleetController fleet, AlertEvent alert) {
-    _run(
-      () => fleet.acknowledgeAlert(
-        alert.id,
-        actor: AdminSessionScope.of(context).name,
-      ),
-    );
+  /// The ids a lifecycle step to [target] applies to: every member of the
+  /// incident at the incident's own (least advanced) status. A member
+  /// already past it is left alone. When the incident itself cannot take
+  /// the step, the least advanced member is returned anyway, so the
+  /// controller's refusal reaches the operator instead of a silent no-op.
+  static List<String> _stepTargets(AlertIncident incident, AlertStatus target) {
+    final at = incident.status;
+    final ids = [
+      for (final m in incident.members)
+        if (m.status == at && m.status.canTransitionTo(target)) m.id,
+    ];
+    if (ids.isNotEmpty) return ids;
+    return [incident.members.firstWhere((m) => m.status == at).id];
   }
 
-  void _resolve(FleetController fleet, AlertEvent alert) {
-    _run(
-      () => fleet.resolveAlert(
-        alert.id,
-        actor: AdminSessionScope.of(context).name,
-      ),
-    );
+  void _acknowledge(FleetController fleet, AlertIncident incident) {
+    final actor = AdminSessionScope.of(context).name;
+    _run(() async {
+      for (final id in _stepTargets(incident, AlertStatus.acknowledged)) {
+        await fleet.acknowledgeAlert(id, actor: actor);
+      }
+    });
   }
 
-  Future<void> _promptDispatch(FleetController fleet, AlertEvent alert) async {
+  void _resolve(FleetController fleet, AlertIncident incident) {
+    final actor = AdminSessionScope.of(context).name;
+    _run(() async {
+      for (final id in _stepTargets(incident, AlertStatus.resolved)) {
+        await fleet.resolveAlert(id, actor: actor);
+      }
+    });
+  }
+
+  Future<void> _promptDispatch(
+    FleetController fleet,
+    AlertIncident incident,
+  ) async {
     final result = await showDialog<_DispatchChoice>(
       context: context,
-      builder: (_) => _DispatchDialog(alert: alert),
+      builder: (_) => _DispatchDialog(alert: incident.display),
     );
     if (result == null || !mounted) return;
 
-    _run(
-      () => fleet.dispatchAlert(
-        alert.id,
-        actor: AdminSessionScope.of(context).name,
-        responder: result.responder,
-        note: result.note,
-      ),
-    );
+    final actor = AdminSessionScope.of(context).name;
+    _run(() async {
+      for (final id in _stepTargets(incident, AlertStatus.dispatched)) {
+        await fleet.dispatchAlert(
+          id,
+          actor: actor,
+          responder: result.responder,
+          note: result.note,
+        );
+      }
+    });
   }
 }
 
@@ -721,8 +788,12 @@ class _AdminAlertsPageState extends State<AdminAlertsPage> {
 /// Everything an operator needs to act on one alert: who and where, what the
 /// helmet was reporting, what has been done so far, and what can be done next.
 class _AlertDetailPanel extends StatelessWidget {
-  final AlertEvent alert;
+  /// The alert, or the repeated SOS presses shown as one incident.
+  final AlertIncident incident;
   final FleetController fleet;
+
+  /// The incident's first alert, with the incident's status.
+  AlertEvent get alert => incident.display;
 
   /// Decides whether the lifecycle actions are live or read-only.
   final AdminRole role;
@@ -733,7 +804,7 @@ class _AlertDetailPanel extends StatelessWidget {
   final VoidCallback onResolve;
 
   const _AlertDetailPanel({
-    required this.alert,
+    required this.incident,
     required this.fleet,
     required this.role,
     required this.onClose,
@@ -786,7 +857,10 @@ class _AlertDetailPanel extends StatelessWidget {
             ),
             _row(
               'Battery',
-              telemetry.batteryLabel,
+              // The RTDB firmware sends no battery level.
+              telemetry.batteryPct == null
+                  ? 'Not reported'
+                  : telemetry.batteryLabel,
               valueColor: telemetry.batteryPct == null
                   ? NovaColors.secondaryText
                   : null,
@@ -805,6 +879,11 @@ class _AlertDetailPanel extends StatelessWidget {
           const SizedBox(height: 14),
           _section('LOCATION'),
           _row('Location', alert.address),
+          if (alert.positionAgeLabel != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 92, bottom: 5),
+              child: AlertPositionAge(alert, fontSize: 12),
+            ),
           _row(
             'District',
             district?.name ?? (alert.hasPosition ? kOutsideCoverage : '—'),
@@ -825,6 +904,16 @@ class _AlertDetailPanel extends StatelessWidget {
                   '${lastKnown.source.label} · ${formatManila(lastKnown.at)}',
               valueColor: NovaColors.amber,
             ),
+          if (incident.isGroup) ...[
+            const SizedBox(height: 14),
+            _section('SOS PRESSED ${incident.count} TIMES'),
+            for (final m in incident.members)
+              _row(formatClock(m.timestamp), '${m.id} · ${m.status.label}'),
+            _muted(
+              'Shown as one incident. Each press is still its own record; '
+              'actions here apply to every press at the incident\'s status.',
+            ),
+          ],
           const SizedBox(height: 14),
           _section('RESPONSE TIMELINE'),
           _AlertTimeline(alert: alert),
@@ -876,7 +965,15 @@ class _AlertDetailPanel extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 6),
-              StatusPill.alert(alert.status),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  AlertStatusPill(alert),
+                  AlertSourceTag(alert.source),
+                ],
+              ),
             ],
           ),
         ),
@@ -1418,6 +1515,94 @@ class _EmptyState extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The required one-line reason for dismissing a helmet event. Says plainly
+/// that the dismissal stays on this browser, so nobody mistakes it for a
+/// recorded decision.
+class _DismissEventDialog extends StatefulWidget {
+  final HelmetEvent event;
+
+  const _DismissEventDialog({required this.event});
+
+  @override
+  State<_DismissEventDialog> createState() => _DismissEventDialogState();
+}
+
+class _DismissEventDialogState extends State<_DismissEventDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  bool get _valid => _controller.text.trim().isNotEmpty;
+
+  void _submit() {
+    if (_valid) Navigator.of(context).pop(_controller.text.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final event = widget.event;
+    return AlertDialog(
+      backgroundColor: NovaColors.card,
+      title: Text(
+        'Dismiss ${event.kind.label.toLowerCase()}?',
+        style: const TextStyle(color: NovaColors.primaryText, fontSize: 16),
+      ),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${event.riderName ?? event.riderId ?? 'No rider paired'} · '
+              '${event.deviceId} · ${formatManila(event.at)}',
+              style: const TextStyle(
+                color: NovaColors.secondaryText,
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'It is hidden on this browser only and recorded nowhere else. '
+              'Other consoles still see it. If this is a real incident, open '
+              'it as an alert instead.',
+              style: TextStyle(color: NovaColors.amber, fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              maxLines: 1,
+              maxLength: 120,
+              style: const TextStyle(color: NovaColors.primaryText),
+              decoration: const InputDecoration(
+                labelText: 'Reason (required)',
+                hintText: 'e.g. Bench helmet knocked over during testing',
+              ),
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _submit(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _valid ? _submit : null,
+          child: const Text('Dismiss'),
+        ),
+      ],
     );
   }
 }
